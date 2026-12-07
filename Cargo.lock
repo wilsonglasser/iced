@@ -1268,7 +1268,7 @@ dependencies = [
 [[package]]
 name = "dpi"
 version = "0.1.2"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 
 [[package]]
 name = "dtor"
@@ -6815,7 +6815,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "cfg_aliases",
@@ -6841,7 +6841,7 @@ dependencies = [
 [[package]]
 name = "winit-android"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "android-activity",
  "bitflags 2.13.2",
@@ -6856,7 +6856,7 @@ dependencies = [
 [[package]]
 name = "winit-appkit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
@@ -6878,7 +6878,7 @@ dependencies = [
 [[package]]
 name = "winit-common"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "block2",
  "dpi",
@@ -6896,7 +6896,7 @@ dependencies = [
 [[package]]
 name = "winit-core"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
@@ -6910,7 +6910,7 @@ dependencies = [
 [[package]]
 name = "winit-orbital"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "dpi",
@@ -6926,7 +6926,7 @@ dependencies = [
 [[package]]
 name = "winit-uikit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
@@ -6946,7 +6946,7 @@ dependencies = [
 [[package]]
 name = "winit-wayland"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "calloop",
@@ -6973,7 +6973,7 @@ dependencies = [
 [[package]]
 name = "winit-web"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "atomic-waker",
  "bitflags 2.13.2",
@@ -6995,7 +6995,7 @@ dependencies = [
 [[package]]
 name = "winit-win32"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
@@ -7013,7 +7013,7 @@ dependencies = [
 [[package]]
 name = "winit-x11"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e00ebe2bf7be36500147ae392624d3200f9ca8f3"
+source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

@@ -622,7 +622,7 @@ where
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = event_loop.run_app(runner);
+        let _ = event_loop.run_app(Box::new(runner));
 
         let error = error.borrow_mut().take();
         error.map(Err).unwrap_or(Ok(()))
