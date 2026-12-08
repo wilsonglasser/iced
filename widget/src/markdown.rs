@@ -1964,6 +1964,7 @@ where
     column(bullets.iter().enumerate().map(|(i, bullet)| {
         row![
             text!("{}.", i as u64 + start)
+                .line_height(settings.line_height)
                 .size(settings.text_size)
                 .align_x(alignment::Horizontal::Right)
                 .width(settings.text_size * ((digits as f32 / 2.0).ceil() + 1.0)),
@@ -2139,7 +2140,7 @@ where
     /// The [`Theme`] used for styling the Markdown elements.
     fn theme(&self) -> &Theme;
 
-    /// The [`text::Highlighter`] used for highligthing [`Code`] regions.
+    /// The [`text::Highlighter`] used for highlighting [`Code`] regions.
     fn highlighter(&self) -> &dyn text::Highlighter<Code, Theme>;
 
     /// Produces a message when a link is clicked with the given [`Uri`].
