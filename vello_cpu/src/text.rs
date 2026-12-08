@@ -188,7 +188,6 @@ fn draw(
 ) {
     let position = position * transformation;
 
-    let mut swash = cosmic_text::SwashCache::new();
     let scroll = buffer.scroll();
 
     for run in buffer.layout_runs() {
@@ -202,7 +201,6 @@ fn draw(
                 physical_glyph.cache_key,
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
-                &mut swash,
             ) {
                 let opacity =
                     color.a * glyph.color_opt.map(|c| c.a() as f32 / 255.0).unwrap_or(1.0);
@@ -247,12 +245,17 @@ fn from_color(color: cosmic_text::Color) -> Color {
     Color::from_rgba8(r, g, b, a as f32 / 255.0)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 struct GlyphCache {
+    /// `None` is a glyph with no image (a space): remembered too, or it
+    /// would be rasterized again on every frame.
     entries: FxHashMap<
         (cosmic_text::CacheKey, [u8; 3]),
-        (Arc<vello_cpu::Pixmap>, cosmic_text::Placement),
+        Option<(Arc<vello_cpu::Pixmap>, cosmic_text::Placement)>,
     >,
+    /// One scaler context for the life of the pipeline, so each font's
+    /// hinting programs run once instead of once per paragraph.
+    swash: cosmic_text::SwashCache,
     recently_used: FxHashSet<(cosmic_text::CacheKey, [u8; 3])>,
     trim_count: usize,
 }
@@ -262,7 +265,12 @@ impl GlyphCache {
     const CAPACITY_LIMIT: usize = 16 * 1024;
 
     fn new() -> Self {
-        GlyphCache::default()
+        GlyphCache {
+            entries: FxHashMap::default(),
+            swash: cosmic_text::SwashCache::new(),
+            recently_used: FxHashSet::default(),
+            trim_count: 0,
+        }
     }
 
     fn allocate(
@@ -270,7 +278,6 @@ impl GlyphCache {
         cache_key: cosmic_text::CacheKey,
         color: Color,
         font_system: &mut cosmic_text::FontSystem,
-        swash: &mut cosmic_text::SwashCache,
     ) -> Option<(&Arc<vello_cpu::Pixmap>, cosmic_text::Placement)> {
         // The pixmap is baked at full opacity; translucency is
         // applied downstream during sampling
@@ -280,14 +287,20 @@ impl GlyphCache {
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(key) {
             // TODO: Outline support
-            let image = swash.get_image_uncached(font_system, cache_key)?;
+            let image = self
+                .swash
+                .get_image_uncached(font_system, cache_key)
+                .filter(|image| image.placement.width > 0 && image.placement.height > 0);
+
+            let Some(image) = image else {
+                let _ = entry.insert(None);
+                let _ = self.recently_used.insert(key);
+
+                return None;
+            };
 
             let width = image.placement.width as u16;
             let height = image.placement.height as u16;
-
-            if width == 0 || height == 0 {
-                return None;
-            }
 
             let mut buffer = vello_cpu::Pixmap::new(width, height);
 
@@ -353,13 +366,14 @@ impl GlyphCache {
                 }
             }
 
-            let _ = entry.insert((Arc::new(buffer), image.placement));
+            let _ = entry.insert(Some((Arc::new(buffer), image.placement)));
         }
 
         let _ = self.recently_used.insert(key);
 
         self.entries
             .get(&key)
+            .and_then(Option::as_ref)
             .map(|(buffer, placement)| (buffer, *placement))
     }
 
