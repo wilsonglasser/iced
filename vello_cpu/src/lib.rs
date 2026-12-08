@@ -81,6 +81,10 @@ impl Renderer {
         self.layers.merge();
 
         for layer in self.layers.iter() {
+            // What the layer clip below covers, in physical pixels: an inner
+            // clip that holds all of it changes nothing and is not pushed.
+            let layer_clip = layer.bounds * Transformation::scale(viewport.scale_factor());
+
             renderer.set_transform(scale);
             renderer.push_clip_path(&into_rect(layer.bounds).to_path(ACCURACY));
 
@@ -145,8 +149,10 @@ impl Renderer {
                     continue;
                 };
 
-                renderer.push_clip_path(
-                    &into_rect(clip_bounds * viewport.scale_factor()).to_path(ACCURACY),
+                let clipped = push_inner_clip(
+                    renderer,
+                    clip_bounds * Transformation::scale(viewport.scale_factor()),
+                    layer_clip,
                 );
                 renderer.set_transform(
                     kurbo::Affine::scale(f64::from(viewport.scale_factor())).pre_translate(
@@ -177,7 +183,10 @@ impl Renderer {
                 }
 
                 renderer.reset_transform();
-                renderer.pop_clip();
+
+                if clipped {
+                    renderer.pop_clip();
+                }
             }
 
             for image in &layer.images {
@@ -204,14 +213,18 @@ impl Renderer {
                         bounds,
                         clip_bounds,
                     } => {
-                        renderer.push_clip_path(
-                            &into_rect(*clip_bounds * viewport.scale_factor()).to_path(ACCURACY),
+                        let clipped = push_inner_clip(
+                            renderer,
+                            *clip_bounds * Transformation::scale(viewport.scale_factor()),
+                            layer_clip,
                         );
 
                         self.vector
                             .draw(svg, *bounds, renderer, viewport.scale_factor());
 
-                        renderer.pop_clip();
+                        if clipped {
+                            renderer.pop_clip();
+                        }
                     }
                     #[cfg(not(feature = "image"))]
                     iced_graphics::Image::Raster { .. } => {}
@@ -233,9 +246,8 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            renderer.push_clip_path(
-                                &into_rect(*clip_bounds * transformation).to_path(ACCURACY),
-                            );
+                            let clipped =
+                                push_inner_clip(renderer, *clip_bounds * transformation, layer_clip);
 
                             self.text.draw_paragraph(
                                 paragraph,
@@ -245,7 +257,9 @@ impl Renderer {
                                 transformation,
                             );
 
-                            renderer.pop_clip();
+                            if clipped {
+                                renderer.pop_clip();
+                            }
                         }
                         Text::Editor {
                             editor,
@@ -257,9 +271,8 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            renderer.push_clip_path(
-                                &into_rect(*clip_bounds * transformation).to_path(ACCURACY),
-                            );
+                            let clipped =
+                                push_inner_clip(renderer, *clip_bounds * transformation, layer_clip);
 
                             self.text.draw_editor(
                                 editor,
@@ -269,7 +282,9 @@ impl Renderer {
                                 transformation,
                             );
 
-                            renderer.pop_clip();
+                            if clipped {
+                                renderer.pop_clip();
+                            }
                         }
                         Text::Cached {
                             content,
@@ -294,7 +309,7 @@ impl Renderer {
                                 continue;
                             };
 
-                            renderer.push_clip_path(&into_rect(clip_bounds).to_path(ACCURACY));
+                            let clipped = push_inner_clip(renderer, clip_bounds, layer_clip);
 
                             self.text.draw_cached(
                                 content,
@@ -312,7 +327,9 @@ impl Renderer {
                                 transformation,
                             );
 
-                            renderer.pop_clip();
+                            if clipped {
+                                renderer.pop_clip();
+                            }
                         }
                         Text::Raw {
                             raw,
@@ -335,9 +352,8 @@ impl Renderer {
                                 ),
                             );
 
-                            renderer.push_clip_path(
-                                &into_rect(clip_bounds * transformation).to_path(ACCURACY),
-                            );
+                            let clipped =
+                                push_inner_clip(renderer, clip_bounds * transformation, layer_clip);
 
                             self.text.draw_raw(
                                 &buffer,
@@ -347,7 +363,9 @@ impl Renderer {
                                 transformation,
                             );
 
-                            renderer.pop_clip();
+                            if clipped {
+                                renderer.pop_clip();
+                            }
                         }
                     }
                 }
@@ -1365,4 +1383,25 @@ fn full_damage(viewport: &Viewport) -> Vec<softbuffer::Rect> {
         viewport,
     )
     .collect()
+}
+
+/// Pushes `clip` (physical pixels) unless it holds all of `layer_clip`,
+/// the clip already in place for the layer: intersecting with it would
+/// change no pixel, and every push costs a clip pass (a flush of the
+/// queued batch with `multithreading`). Returns whether it pushed, so the
+/// caller pops only then.
+fn push_inner_clip(
+    renderer: &mut vello_cpu::RenderContext,
+    clip: Rectangle,
+    layer_clip: Rectangle,
+) -> bool {
+    use vello_cpu::kurbo::Shape;
+
+    if layer_clip.is_within(&clip) {
+        return false;
+    }
+
+    renderer.push_clip_path(&into_rect(clip).to_path(ACCURACY));
+
+    true
 }
