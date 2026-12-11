@@ -221,8 +221,11 @@ where
             event: winit::event::DeviceEvent,
         ) {
             // Raw motion is what a window holding the cursor reads (a
-            // virtual machine's relative mouse); the rest is not used.
-            if let winit::event::DeviceEvent::PointerMotion { delta } = event {
+            // virtual machine's relative mouse); the rest is not used, and
+            // with no window holding it nothing is woken for it.
+            if let winit::event::DeviceEvent::PointerMotion { delta } = event
+                && CURSOR_HELD.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 self.process_event(event_loop, Event::EventLoopAwakened(Awakening::PointerMotion { delta }));
             }
         }
@@ -649,6 +652,10 @@ where
         Ok(())
     }
 }
+
+/// Some window holds the cursor (`window::grab_cursor`): raw motion is
+/// forwarded only then.
+static CURSOR_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Debug)]
 enum Event<Message: 'static> {
@@ -1955,6 +1962,10 @@ fn run_action<'a, P, C>(
                     window.cursor_grabbed = held;
                     held
                 });
+                CURSOR_HELD.store(
+                    window_manager.iter_mut().any(|(_, w)| w.cursor_grabbed),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 let _ = channel.send(held);
             }
             window::Action::EnableMousePassthrough(id) => {
