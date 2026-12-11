@@ -98,6 +98,7 @@ where
                 ime_state: None,
                 last_frame: None,
                 frame_burst: 0,
+                cursor_grabbed: false,
             },
         );
 
@@ -199,6 +200,9 @@ where
     ime_state: Option<(Rectangle, input_method::Purpose)>,
     last_frame: Option<Instant>,
     frame_burst: usize,
+    /// The cursor is held in this window (`window::grab_cursor`): raw
+    /// motion is delivered to it.
+    pub cursor_grabbed: bool,
 }
 
 struct FrameClock {
