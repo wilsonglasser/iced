@@ -48,6 +48,17 @@ pub enum Event {
         /// Where in the gesture this event sits.
         phase: GesturePhase,
     },
+
+    /// The pointing device moved, as the device reports it (not the
+    /// cursor: no acceleration, no edges).
+    ///
+    /// Delivered only to a window holding the cursor grabbed (see
+    /// `window::grab_cursor`), where the cursor itself does not move:
+    /// what a virtual machine's relative mouse needs.
+    Motion {
+        /// The movement, in the device's own units.
+        delta: crate::Vector,
+    },
 }
 
 /// The lifecycle of a touchpad gesture.

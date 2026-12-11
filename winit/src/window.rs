@@ -98,6 +98,8 @@ where
                 ime_state: None,
                 last_frame: None,
                 frame_burst: 0,
+                cursor_grabbed: false,
+                cursor_anchor: None,
             },
         );
 
@@ -199,6 +201,12 @@ where
     ime_state: Option<(Rectangle, input_method::Purpose)>,
     last_frame: Option<Instant>,
     frame_burst: usize,
+    /// The cursor is held in this window (`window::grab_cursor`): raw
+    /// motion is delivered to it.
+    pub cursor_grabbed: bool,
+    /// Where a cursor only CONFINED (X11 has no lock) is put back after
+    /// each motion, so it stays where it was held.
+    pub cursor_anchor: Option<winit::dpi::PhysicalPosition<f64>>,
 }
 
 struct FrameClock {
@@ -355,7 +363,8 @@ where
             if let Some(icon) = conversion::mouse_interaction(interaction) {
                 self.raw.set_cursor(icon.into());
 
-                if self.mouse_interaction == mouse::Interaction::Hidden {
+                // A held cursor stays hidden whatever is under it.
+                if self.mouse_interaction == mouse::Interaction::Hidden && !self.cursor_grabbed {
                     self.raw.set_cursor_visible(true);
                 }
             } else {

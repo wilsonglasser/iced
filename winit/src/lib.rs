@@ -214,6 +214,19 @@ where
             self.process_event(event_loop, Event::EventLoopAwakened(Awakening::NewEvents(cause)));
         }
 
+        fn device_event(
+            &mut self,
+            event_loop: &dyn winit::event_loop::ActiveEventLoop,
+            _device_id: Option<winit::event::DeviceId>,
+            event: winit::event::DeviceEvent,
+        ) {
+            // Raw motion is what a window holding the cursor reads (a
+            // virtual machine's relative mouse); the rest is not used.
+            if let winit::event::DeviceEvent::PointerMotion { delta } = event {
+                self.process_event(event_loop, Event::EventLoopAwakened(Awakening::PointerMotion { delta }));
+            }
+        }
+
         fn window_event(
             &mut self,
             event_loop: &dyn winit::event_loop::ActiveEventLoop,
@@ -677,6 +690,8 @@ enum Awakening<Message: 'static> {
         dropped: bool,
         paths: Vec<std::path::PathBuf>,
     },
+    /// The pointing device moved (raw, for a window holding the cursor).
+    PointerMotion { delta: (f64, f64) },
     /// macOS only: the application was asked to open one of the URL schemes it declares.
     #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     ReceivedUrl(String),
@@ -1363,6 +1378,21 @@ async fn run_instance<P>(
                             }
                         }
                     }
+                    Awakening::PointerMotion { delta } => {
+                        // Only a window that holds the cursor hears it.
+                        let held = window_manager.iter_mut().find(|(_, w)| w.cursor_grabbed);
+                        if let Some((id, window)) = held {
+                            if let Some(anchor) = window.cursor_anchor {
+                                let _ = window.raw.set_cursor_position(anchor.into());
+                            }
+                            events.push((
+                                id,
+                                core::Event::Mouse(core::mouse::Event::Motion {
+                                    delta: core::Vector::new(delta.0 as f32, delta.1 as f32),
+                                }),
+                            ));
+                        }
+                    }
                     Awakening::AboutToWait => {
                         if actions > 0 {
                             proxy.free_slots(actions);
@@ -1905,6 +1935,27 @@ fn run_action<'a, P, C>(
                         window.state.scale_factor(),
                     ));
                 }
+            }
+            window::Action::GrabCursor(id, grab, channel) => {
+                let held = window_manager.get_mut(id).is_some_and(|window| {
+                    use winit::window::CursorGrabMode;
+                    window.cursor_anchor = None;
+                    let mut held = grab && window.raw.set_cursor_grab(CursorGrabMode::Locked).is_ok();
+                    if grab && !held && window.raw.set_cursor_grab(CursorGrabMode::Confined).is_ok() {
+                        // Confined only: the cursor would wander inside the
+                        // window, so it is put back where it was held.
+                        window.cursor_anchor = window.state.physical_cursor();
+                        held = window.cursor_anchor.is_some();
+                    }
+                    if !held {
+                        let _ = window.raw.set_cursor_grab(CursorGrabMode::None);
+                    }
+                    // Shown again only where the view does not hide it.
+                    window.raw.set_cursor_visible(!held && window.mouse_interaction != mouse::Interaction::Hidden);
+                    window.cursor_grabbed = held;
+                    held
+                });
+                let _ = channel.send(held);
             }
             window::Action::EnableMousePassthrough(id) => {
                 if let Some(window) = window_manager.get_mut(id) {
