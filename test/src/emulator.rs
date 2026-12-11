@@ -326,6 +326,11 @@ impl<P: Program + 'static> Emulator<P> {
                         window::Action::GainFocus(id) => {
                             let _ = self.focus(id);
                         }
+                        // The emulated pointer has no device under it: a grab is
+                        // granted as asked (its motion comes from the test).
+                        window::Action::GrabCursor(_, grab, sender) => {
+                            let _ = sender.send(grab);
+                        }
                         window::Action::DragToplevel(_, _, _, sender) => {
                             // The emulated desktop has positions, so a
                             // program carries its windows itself.

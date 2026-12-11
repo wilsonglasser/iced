@@ -159,6 +159,11 @@ pub enum Action {
     /// Screenshot the viewport of the window.
     Screenshot(Id, oneshot::Sender<Screenshot>),
 
+    /// Hold the cursor in the window (locked where the platform can, else
+    /// confined) and deliver the pointing device's raw motion to it, or
+    /// let it go; whether it is held now.
+    GrabCursor(Id, bool, oneshot::Sender<bool>),
+
     /// Enable mouse passthrough for the given window.
     ///
     /// This disables mouse events for the window and passes mouse events
@@ -480,6 +485,17 @@ where
             }),
         ))
     })
+}
+
+/// Holds the cursor in the window, or lets it go.
+///
+/// Held, the cursor is locked in place where the platform can (macOS,
+/// Wayland), else confined to the window (Windows, X11), and the window
+/// receives the pointing device's raw motion as
+/// [`mouse::Event::Motion`](crate::core::mouse::Event::Motion). Answers
+/// whether the cursor is held now.
+pub fn grab_cursor(id: Id, grab: bool) -> Task<bool> {
+    task::oneshot(move |channel| crate::Action::Window(Action::GrabCursor(id, grab, channel)))
 }
 
 /// Captures a [`Screenshot`] from the window.

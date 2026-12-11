@@ -107,6 +107,11 @@ where
         self.viewport.scale_factor()
     }
 
+    /// Where the cursor is over the window, in physical pixels.
+    pub fn physical_cursor(&self) -> Option<winit::dpi::PhysicalPosition<f64>> {
+        self.cursor_position
+    }
+
     pub fn cursor(&self) -> mouse::Cursor {
         self.cursor_position
             .map(|cursor_position| {
