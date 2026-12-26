@@ -1249,7 +1249,7 @@ dependencies = [
 [[package]]
 name = "dpi"
 version = "0.1.2"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 
 [[package]]
 name = "dtor"
@@ -3638,6 +3638,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
@@ -6891,7 +6892,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "cfg_aliases",
@@ -6917,7 +6918,7 @@ dependencies = [
 [[package]]
 name = "winit-android"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "android-activity",
  "bitflags",
@@ -6932,7 +6933,7 @@ dependencies = [
 [[package]]
 name = "winit-appkit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "block2",
@@ -6954,7 +6955,7 @@ dependencies = [
 [[package]]
 name = "winit-common"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "block2",
  "dpi",
@@ -6972,7 +6973,7 @@ dependencies = [
 [[package]]
 name = "winit-core"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "cursor-icon",
@@ -6986,7 +6987,7 @@ dependencies = [
 [[package]]
 name = "winit-orbital"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "dpi",
@@ -7002,7 +7003,7 @@ dependencies = [
 [[package]]
 name = "winit-uikit"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "block2",
@@ -7022,7 +7023,7 @@ dependencies = [
 [[package]]
 name = "winit-wayland"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "calloop",
@@ -7049,7 +7050,7 @@ dependencies = [
 [[package]]
 name = "winit-web"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "atomic-waker",
  "bitflags",
@@ -7071,7 +7072,7 @@ dependencies = [
 [[package]]
 name = "winit-win32"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "cursor-icon",
@@ -7089,7 +7090,7 @@ dependencies = [
 [[package]]
 name = "winit-x11"
 version = "0.31.0-beta.3"
-source = "git+https://github.com/wilsonglasser/winit#e9c3cf8d7bc749ba24df6cdaae30cee54d3401d7"
+source = "git+https://github.com/wilsonglasser/winit#c8042d348a430a1e793ea88a3dbc7d88642f7277"
 dependencies = [
  "bitflags",
  "bytemuck",

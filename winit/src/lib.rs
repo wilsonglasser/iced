@@ -302,6 +302,8 @@ where
                             position: *position,
                             primary: true,
                             source: winit::event::PointerSource::Mouse,
+                            event_time: None,
+                            history: Default::default(),
                         },
                     );
                 }
@@ -314,6 +316,7 @@ where
                             position: None,
                             primary: true,
                             kind: winit::event::PointerKind::Mouse,
+                            event_time: None,
                         },
                     );
                 }
