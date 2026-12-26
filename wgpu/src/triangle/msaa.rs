@@ -1,5 +1,6 @@
-use crate::core::{Size, Transformation};
+use crate::core::{Rectangle, Size, Transformation};
 use crate::graphics;
+use crate::nudge;
 
 use std::num::NonZeroU64;
 use std::sync::{Arc, RwLock};
@@ -150,7 +151,8 @@ impl Pipeline {
                 resolve_target: Some(&targets.resolve),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
+                    // Only the resolved texture is read afterwards
+                    store: wgpu::StoreOp::Discard,
                 },
             })],
             depth_stencil_attachment: None,
@@ -310,7 +312,13 @@ impl State {
         pipeline: &Pipeline,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        bounds: Rectangle,
     ) {
+        // The meshes were clipped to the `bounds`: everything else is transparent
+        let Some(clip_bounds) = nudge::snap(bounds) else {
+            return;
+        };
+
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("iced_wgpu::triangle::msaa render pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -340,6 +348,12 @@ impl State {
                 .unwrap()
                 .bind_group,
             &[],
+        );
+        render_pass.set_scissor_rect(
+            clip_bounds.x,
+            clip_bounds.y,
+            clip_bounds.width,
+            clip_bounds.height,
         );
         render_pass.draw(0..6, 0..1);
     }

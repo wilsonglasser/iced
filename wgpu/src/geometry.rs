@@ -172,7 +172,7 @@ impl geometry::frame::Backend for Frame {
 
         let mut buffer = self
             .buffers
-            .get_fill(&self.transforms.current.transform_style(style));
+            .get_fill_rectangle(&self.transforms.current.transform_style(style));
 
         let top_left = self
             .transforms
@@ -420,11 +420,37 @@ enum Buffer {
 
 struct BufferStack {
     stack: Vec<Buffer>,
+    /// Whether the last buffer holds only rectangles.
+    is_rectangles: bool,
 }
 
 impl BufferStack {
     fn new() -> Self {
-        Self { stack: Vec::new() }
+        Self {
+            stack: Vec::new(),
+            is_rectangles: false,
+        }
+    }
+
+    /// Rectangles get buffers of their own: a mesh made only of them has no slanted edge to
+    /// smooth, and it is drawn without multisampling when it can be.
+    fn split(&mut self, is_rectangles: bool) {
+        if self.is_rectangles != is_rectangles {
+            if let Some(Buffer::Solid(_)) = self.stack.last() {
+                self.stack
+                    .push(Buffer::Solid(tessellation::VertexBuffers::new()));
+            }
+
+            self.is_rectangles = is_rectangles;
+        }
+    }
+
+    fn get_fill_rectangle<'a>(
+        &'a mut self,
+        style: &Style,
+    ) -> Box<dyn tessellation::FillGeometryBuilder + 'a> {
+        self.split(true);
+        self.fill_buffer(style)
     }
 
     fn get_mut(&mut self, style: &Style) -> &mut Buffer {
@@ -452,6 +478,14 @@ impl BufferStack {
         &'a mut self,
         style: &Style,
     ) -> Box<dyn tessellation::FillGeometryBuilder + 'a> {
+        self.split(false);
+        self.fill_buffer(style)
+    }
+
+    fn fill_buffer<'a>(
+        &'a mut self,
+        style: &Style,
+    ) -> Box<dyn tessellation::FillGeometryBuilder + 'a> {
         match (style, self.get_mut(style)) {
             (Style::Solid(color), Buffer::Solid(buffer)) => {
                 Box::new(tessellation::BuffersBuilder::new(
@@ -475,6 +509,8 @@ impl BufferStack {
         &'a mut self,
         style: &Style,
     ) -> Box<dyn tessellation::StrokeGeometryBuilder + 'a> {
+        self.split(false);
+
         match (style, self.get_mut(style)) {
             (Style::Solid(color), Buffer::Solid(buffer)) => {
                 Box::new(tessellation::BuffersBuilder::new(
