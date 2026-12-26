@@ -4,12 +4,14 @@
 //! Reproduces the frame an embedded terminal pane (a `canvas` widget)
 //! produces on every output batch: a full-window layer with per-row
 //! background quads plus a few text runs per row, rendered whole (full
-//! damage). Two workloads:
+//! damage). The workloads:
 //!
 //! - "scrolling": every row's content changes every frame (build log
 //!   at full speed), so text shaping runs cold each frame.
 //! - "static": content is stable (idle screen redraw), so the text
 //!   cache is hot and raster + clip costs dominate.
+//! - "glyphs": one text per cell, on a canvas inset in the window, so
+//!   every text is cut by the clip of the canvas.
 //!
 //! Canvas text reaches the renderer with INFINITE clip bounds, so every
 //! run pushes a clip. On `tiny_skia` each of those rebuilt a full-window
@@ -36,6 +38,7 @@ const WIDTH: u32 = 1200;
 const HEIGHT: u32 = 750;
 const ROWS: usize = 40;
 const RUNS_PER_ROW: usize = 5;
+const GLYPHS_PER_ROW: usize = 40;
 const WARMUP: usize = 30;
 const FRAMES: usize = 300;
 
@@ -44,6 +47,7 @@ fn main() {
         ("scrolling", Workload::Scrolling),
         ("static", Workload::Static),
         ("one line", Workload::OneLine),
+        ("glyphs", Workload::Glyphs),
     ] {
         let (per_frame, digest) = run_workload(workload);
         println!(
@@ -64,6 +68,9 @@ enum Workload {
     /// One row changes per frame and only that row is damaged: the usual
     /// terminal frame (a prompt being typed, a progress line, the caret).
     OneLine,
+    /// One text per cell on a canvas smaller than the window, full damage:
+    /// how a terminal draws the characters outside ASCII (CJK, box drawing).
+    Glyphs,
 }
 
 /// Renders the workload and returns the average time per frame in
@@ -105,11 +112,33 @@ fn run_workload(workload: Workload) -> (f64, u64) {
 
         // The grid: a few styled runs per row.
         let live_row = frame_index % ROWS;
-        let mut frame = renderer.new_frame(bounds);
+        let mut frame = renderer.new_frame(if workload == Workload::Glyphs {
+            bounds.shrink(8.0)
+        } else {
+            bounds
+        });
         for row in 0..ROWS {
+            if workload == Workload::Glyphs {
+                for column in 0..GLYPHS_PER_ROW {
+                    frame.fill_text(geometry::Text {
+                        content: String::from("\u{2588}"),
+                        position: Point::new(
+                            column as f32 * WIDTH as f32 / GLYPHS_PER_ROW as f32,
+                            row as f32 * row_height,
+                        ),
+                        color: Color::WHITE,
+                        size: Pixels(14.0),
+                        font: Font::MONOSPACE,
+                        ..geometry::Text::default()
+                    });
+                }
+
+                continue;
+            }
+
             let stamp = match workload {
                 Workload::Scrolling => frame_index,
-                Workload::Static => 0,
+                Workload::Static | Workload::Glyphs => 0,
                 Workload::OneLine if row == live_row => frame_index,
                 Workload::OneLine => 0,
             };

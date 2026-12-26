@@ -233,6 +233,11 @@ impl Renderer {
                 }
             }
 
+            // A canvas hands over one text per run, often one per glyph, all
+            // with the clip of the canvas. The clip stays pushed until a text
+            // needs another one, so it is not rasterized again for each.
+            let mut text_clip = None;
+
             for item in &layer.text {
                 for text in item.as_slice() {
                     match text {
@@ -246,8 +251,12 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            let clipped =
-                                push_inner_clip(renderer, *clip_bounds * transformation, layer_clip);
+                            switch_text_clip(
+                                renderer,
+                                &mut text_clip,
+                                *clip_bounds * transformation,
+                                layer_clip,
+                            );
 
                             self.text.draw_paragraph(
                                 paragraph,
@@ -256,10 +265,6 @@ impl Renderer {
                                 renderer,
                                 transformation,
                             );
-
-                            if clipped {
-                                renderer.pop_clip();
-                            }
                         }
                         Text::Editor {
                             editor,
@@ -271,8 +276,12 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            let clipped =
-                                push_inner_clip(renderer, *clip_bounds * transformation, layer_clip);
+                            switch_text_clip(
+                                renderer,
+                                &mut text_clip,
+                                *clip_bounds * transformation,
+                                layer_clip,
+                            );
 
                             self.text.draw_editor(
                                 editor,
@@ -281,10 +290,6 @@ impl Renderer {
                                 renderer,
                                 transformation,
                             );
-
-                            if clipped {
-                                renderer.pop_clip();
-                            }
                         }
                         Text::Cached {
                             content,
@@ -309,7 +314,7 @@ impl Renderer {
                                 continue;
                             };
 
-                            let clipped = push_inner_clip(renderer, clip_bounds, layer_clip);
+                            switch_text_clip(renderer, &mut text_clip, clip_bounds, layer_clip);
 
                             self.text.draw_cached(
                                 content,
@@ -326,17 +331,13 @@ impl Renderer {
                                 renderer,
                                 transformation,
                             );
-
-                            if clipped {
-                                renderer.pop_clip();
-                            }
                         }
                         Text::Raw {
                             raw,
                             transformation,
                         } => {
                             let Some(buffer) = raw.buffer.upgrade() else {
-                                return;
+                                continue;
                             };
 
                             let transformation =
@@ -352,8 +353,12 @@ impl Renderer {
                                 ),
                             );
 
-                            let clipped =
-                                push_inner_clip(renderer, clip_bounds * transformation, layer_clip);
+                            switch_text_clip(
+                                renderer,
+                                &mut text_clip,
+                                clip_bounds * transformation,
+                                layer_clip,
+                            );
 
                             self.text.draw_raw(
                                 &buffer,
@@ -362,13 +367,13 @@ impl Renderer {
                                 renderer,
                                 transformation,
                             );
-
-                            if clipped {
-                                renderer.pop_clip();
-                            }
                         }
                     }
                 }
+            }
+
+            if text_clip.is_some() {
+                renderer.pop_clip();
             }
 
             renderer.pop_clip();
@@ -1383,6 +1388,29 @@ fn full_damage(viewport: &Viewport) -> Vec<softbuffer::Rect> {
         viewport,
     )
     .collect()
+}
+
+/// Makes `clip` the active inner clip of the text being drawn, leaving the
+/// current one in place when it is the same.
+///
+/// The transform of the renderer must be the identity, as every text leaves it.
+fn switch_text_clip(
+    renderer: &mut vello_cpu::RenderContext,
+    active: &mut Option<Rectangle>,
+    clip: Rectangle,
+    layer_clip: Rectangle,
+) {
+    if *active == Some(clip) {
+        return;
+    }
+
+    if active.take().is_some() {
+        renderer.pop_clip();
+    }
+
+    if push_inner_clip(renderer, clip, layer_clip) {
+        *active = Some(clip);
+    }
 }
 
 /// Pushes `clip` (physical pixels) unless it holds all of `layer_clip`,
