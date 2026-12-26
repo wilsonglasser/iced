@@ -2,6 +2,7 @@
 mod msaa;
 
 use crate::Buffer;
+use crate::core::renderer::CRISP;
 use crate::core::{Point, Rectangle, Size, Transformation, Vector};
 use crate::graphics::Antialiasing;
 use crate::graphics::mesh::{self, Mesh};
@@ -31,6 +32,7 @@ pub enum Item {
 #[derive(Debug)]
 struct Upload {
     layer: Layer,
+    projection: Transformation,
     transformation: Transformation,
     version: usize,
     batch: Arc<[Mesh]>,
@@ -54,6 +56,16 @@ impl Storage {
         self.uploads.get(&cache.id())
     }
 
+    /// Returns whether `cache` holds nothing but [`crisp`] meshes.
+    ///
+    /// The answer is known for the version that is already uploaded.
+    fn is_crisp(&self, cache: &mesh::Cache) -> bool {
+        match self.uploads.get(&cache.id()) {
+            Some(upload) if upload.version == cache.version() => upload.layer.is_crisp,
+            _ => cache.batch().iter().all(crisp::is_crisp),
+        }
+    }
+
     fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -62,13 +74,16 @@ impl Storage {
         solid: &solid::Pipeline,
         gradient: &gradient::Pipeline,
         cache: &mesh::Cache,
+        new_projection: Transformation,
         new_transformation: Transformation,
     ) {
         match self.uploads.entry(cache.id()) {
             hash_map::Entry::Occupied(entry) => {
                 let upload = entry.into_mut();
 
-                if upload.version != cache.version() || upload.transformation != new_transformation
+                if upload.version != cache.version()
+                    || upload.projection != new_projection
+                    || upload.transformation != new_transformation
                 {
                     if !cache.is_empty() {
                         upload.layer.prepare(
@@ -78,12 +93,17 @@ impl Storage {
                             solid,
                             gradient,
                             cache.batch(),
+                            new_projection,
                             new_transformation,
                         );
+                    } else {
+                        // Nothing left to smooth
+                        upload.layer.is_crisp = true;
                     }
 
                     upload.batch = cache.batch().clone();
                     upload.version = cache.version();
+                    upload.projection = new_projection;
                     upload.transformation = new_transformation;
                 }
             }
@@ -97,11 +117,13 @@ impl Storage {
                     solid,
                     gradient,
                     cache.batch(),
+                    new_projection,
                     new_transformation,
                 );
 
                 let _ = entry.insert(Upload {
                     layer,
+                    projection: new_projection,
                     transformation: new_transformation,
                     version: 0,
                     batch: cache.batch().clone(),
@@ -159,12 +181,20 @@ impl State {
         scale: Transformation,
         target_size: Size<u32>,
     ) {
-        let projection =
-            if let Some((state, pipeline)) = self.msaa.as_mut().zip(pipeline.msaa.as_ref()) {
-                state.prepare(device, encoder, belt, pipeline, target_size) * scale
-            } else {
-                Transformation::orthographic(target_size.width, target_size.height) * scale
-            };
+        // Meshes with every edge on the pixel grid have nothing to smooth: they skip the
+        // multisampled pass, which clears, resolves and blends the whole target however
+        // little is drawn on it.
+        let is_crisp = items.iter().all(|item| match item {
+            Item::Group { meshes, .. } => meshes.iter().all(crisp::is_crisp),
+            Item::Cached { cache, .. } => self.storage.is_crisp(cache),
+        });
+
+        let projection = match self.msaa.as_mut().zip(pipeline.msaa.as_ref()) {
+            Some((state, pipeline)) if !is_crisp => {
+                state.prepare(device, encoder, belt, pipeline, target_size)
+            }
+            _ => Transformation::orthographic(target_size.width, target_size.height),
+        };
 
         for item in items {
             match item {
@@ -185,7 +215,8 @@ impl State {
                         &pipeline.solid,
                         &pipeline.gradient,
                         meshes,
-                        projection * *transformation,
+                        projection,
+                        scale * *transformation,
                     );
 
                     self.prepare_layer += 1;
@@ -201,7 +232,8 @@ impl State {
                         &pipeline.solid,
                         &pipeline.gradient,
                         cache,
-                        projection * *transformation,
+                        projection,
+                        scale * *transformation,
                     );
                 }
             }
@@ -247,15 +279,21 @@ impl State {
                 ))
             }
         });
+        let items: Vec<_> = items.collect();
+
+        let is_crisp = items.iter().all(|(layer, ..)| layer.is_crisp);
 
         render(
             encoder,
             target,
-            self.msaa.as_ref().zip(pipeline.msaa.as_ref()),
+            self.msaa
+                .as_ref()
+                .zip(pipeline.msaa.as_ref())
+                .filter(|_| !is_crisp),
             &pipeline.solid,
             &pipeline.gradient,
             bounds,
-            items,
+            items.into_iter(),
         );
 
         layer_count
@@ -313,6 +351,12 @@ fn render<'a>(
             })
         };
 
+        let solid = if msaa.is_some() {
+            &solid.pipeline
+        } else {
+            &solid.direct
+        };
+
         for (layer, meshes, transformation) in group {
             layer.render(
                 solid,
@@ -326,7 +370,7 @@ fn render<'a>(
     }
 
     if let Some((state, pipeline)) = msaa {
-        state.render(pipeline, encoder, target);
+        state.render(pipeline, encoder, target, bounds);
     }
 }
 
@@ -335,6 +379,7 @@ pub struct Layer {
     index_buffer: Buffer<u32>,
     solid: solid::Layer,
     gradient: gradient::Layer,
+    is_crisp: bool,
 }
 
 impl Layer {
@@ -348,6 +393,7 @@ impl Layer {
             ),
             solid: solid::Layer::new(device, &solid.constants_layout),
             gradient: gradient::Layer::new(device, &gradient.constants_layout),
+            is_crisp: false,
         }
     }
 
@@ -359,8 +405,13 @@ impl Layer {
         solid: &solid::Pipeline,
         gradient: &gradient::Pipeline,
         meshes: &[Mesh],
-        transformation: Transformation,
+        projection: Transformation,
+        screen_transformation: Transformation,
     ) {
+        let transformation = projection * screen_transformation;
+
+        self.is_crisp = meshes.iter().all(crisp::is_crisp);
+
         // Count the total amount of vertices & indices we need to handle
         let count = mesh::attribute_count_of(meshes);
 
@@ -416,6 +467,25 @@ impl Layer {
                 .write(encoder, belt, index_offset, indices);
 
             match mesh {
+                Mesh::Solid { buffers, .. } if crisp::is_crisp(mesh) => {
+                    // The vertices are already in physical pixels
+                    solid_vertex_offset += self.solid.vertices.write(
+                        encoder,
+                        belt,
+                        solid_vertex_offset,
+                        &crisp::snap(
+                            &buffers.vertices,
+                            screen_transformation * mesh.transformation(),
+                        ),
+                    );
+
+                    solid_uniform_offset += self.solid.uniforms.write(
+                        encoder,
+                        belt,
+                        solid_uniform_offset,
+                        &[Uniforms::new(projection)],
+                    );
+                }
                 Mesh::Solid { buffers, .. } => {
                     solid_vertex_offset += self.solid.vertices.write(
                         encoder,
@@ -450,7 +520,7 @@ impl Layer {
 
     fn render<'a>(
         &'a self,
-        solid: &'a solid::Pipeline,
+        solid: &'a wgpu::RenderPipeline,
         gradient: &'a gradient::Pipeline,
         meshes: &[Mesh],
         bounds: Rectangle,
@@ -493,7 +563,7 @@ impl Layer {
             match mesh {
                 Mesh::Solid { buffers, .. } => {
                     if !last_is_solid.unwrap_or(false) {
-                        render_pass.set_pipeline(&solid.pipeline);
+                        render_pass.set_pipeline(solid);
 
                         last_is_solid = Some(true);
                     }
@@ -611,6 +681,194 @@ impl Uniforms {
     }
 }
 
+/// Meshes made only of axis-aligned rectangles.
+///
+/// Their edges are snapped to the pixel grid like the ones of a quad (see [`nudge`]), when
+/// [`CRISP`] is enabled.
+mod crisp {
+    use super::*;
+    use crate::graphics::mesh::SolidVertex2D;
+
+    const VERTICES: usize = 4;
+    const INDICES: usize = 6;
+
+    pub fn is_crisp(mesh: &Mesh) -> bool {
+        let Mesh::Solid { buffers, .. } = mesh else {
+            return false;
+        };
+
+        CRISP
+            && buffers.vertices.len() / VERTICES == buffers.indices.len() / INDICES
+            && buffers.vertices.len().is_multiple_of(VERTICES)
+            && buffers.indices.len().is_multiple_of(INDICES)
+            && buffers
+                .vertices
+                .as_chunks::<VERTICES>()
+                .0
+                .iter()
+                .zip(buffers.indices.as_chunks::<INDICES>().0)
+                .enumerate()
+                .all(|(i, (vertices, indices))| {
+                    is_rectangle(vertices, indices, (i * VERTICES) as u32)
+                })
+    }
+
+    /// Returns whether `vertices` are the corners of a rectangle, in order, and `indices` the
+    /// two triangles that fill it.
+    fn is_rectangle(vertices: &[SolidVertex2D], indices: &[u32], first: u32) -> bool {
+        let [[ax, ay], [bx, by], [cx, cy], [dx, dy]] =
+            [0, 1, 2, 3].map(|i: usize| vertices[i].position);
+
+        let corners = (ay == by && bx == cx && cy == dy && dx == ax)
+            || (ax == bx && by == cy && cx == dx && dy == ay);
+
+        // Each triangle uses three different corners, and they share one diagonal
+        let used = |triangle: &[u32]| {
+            triangle.iter().try_fold(0u8, |used, index| {
+                let corner = index.checked_sub(first).filter(|corner| *corner < 4)?;
+                Some(used | (1 << corner))
+            })
+        };
+
+        corners
+            && matches!(
+                (used(&indices[..3]), used(&indices[3..])),
+                (Some(0b0111), Some(0b1101))
+                    | (Some(0b1101), Some(0b0111))
+                    | (Some(0b1011), Some(0b1110))
+                    | (Some(0b1110), Some(0b1011))
+            )
+    }
+
+    /// Applies the `transformation` to the `vertices` of a mesh that [`is_crisp`], and snaps
+    /// every rectangle to the pixel grid. None gets thinner than a pixel.
+    pub fn snap(vertices: &[SolidVertex2D], transformation: Transformation) -> Vec<SolidVertex2D> {
+        let round = |value: f32| (value + nudge::NUDGE).round();
+
+        let edges = |a: f32, b: f32| {
+            let (start, end) = (a.min(b), a.max(b));
+            let snapped = round(start);
+
+            if end > start {
+                (start, snapped, round(end).max(snapped + 1.0))
+            } else {
+                (start, snapped, snapped)
+            }
+        };
+
+        let mut snapped = Vec::with_capacity(vertices.len());
+
+        for rectangle in vertices.as_chunks::<VERTICES>().0 {
+            let corners = [0, 1, 2, 3].map(|i: usize| {
+                let [x, y] = rectangle[i].position;
+                Point::new(x, y) * transformation
+            });
+
+            // The first and the third corners are opposite
+            let (left, snapped_left, snapped_right) = edges(corners[0].x, corners[2].x);
+            let (top, snapped_top, snapped_bottom) = edges(corners[0].y, corners[2].y);
+
+            for (vertex, corner) in rectangle.iter().zip(corners) {
+                snapped.push(SolidVertex2D {
+                    position: [
+                        if corner.x == left {
+                            snapped_left
+                        } else {
+                            snapped_right
+                        },
+                        if corner.y == top {
+                            snapped_top
+                        } else {
+                            snapped_bottom
+                        },
+                    ],
+                    color: vertex.color,
+                });
+            }
+        }
+
+        snapped
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::graphics::color;
+        use crate::graphics::mesh::Indexed;
+
+        fn rectangles(rectangles: &[[f32; 4]]) -> Mesh {
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+
+            for [x, y, width, height] in rectangles {
+                let first = vertices.len() as u32;
+
+                for position in [
+                    [*x, *y],
+                    [x + width, *y],
+                    [x + width, y + height],
+                    [*x, y + height],
+                ] {
+                    vertices.push(SolidVertex2D {
+                        position,
+                        color: color::pack(crate::core::Color::BLACK),
+                    });
+                }
+
+                indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            }
+
+            Mesh::Solid {
+                buffers: Indexed { vertices, indices },
+                transformation: Transformation::IDENTITY,
+                clip_bounds: Rectangle::INFINITE,
+            }
+        }
+
+        fn positions(mesh: &Mesh, scale: f32) -> Vec<[f32; 2]> {
+            let Mesh::Solid { buffers, .. } = mesh else {
+                unreachable!()
+            };
+
+            snap(&buffers.vertices, Transformation::scale(scale))
+                .into_iter()
+                .map(|vertex| vertex.position)
+                .collect()
+        }
+
+        #[test]
+        fn only_rectangles_are_crisp() {
+            let mut mesh = rectangles(&[[0.0, 0.0, 8.4, 18.0], [8.4, 0.0, 8.4, 18.0]]);
+            assert_eq!(is_crisp(&mesh), CRISP);
+
+            let Mesh::Solid { buffers, .. } = &mut mesh else {
+                unreachable!()
+            };
+            buffers.vertices[5].position[1] += 1.0;
+            assert!(!is_crisp(&mesh));
+        }
+
+        #[test]
+        fn neighbours_share_the_snapped_edge() {
+            let mesh = rectangles(&[[0.0, 0.0, 8.4, 18.0], [8.4, 0.0, 8.4, 18.0]]);
+            let positions = positions(&mesh, 1.25);
+
+            // 8.4 * 1.25 = 10.5
+            assert_eq!(positions[1][0], 11.0);
+            assert_eq!(positions[1], positions[4]);
+        }
+
+        #[test]
+        fn a_thin_line_keeps_a_pixel() {
+            let mesh = rectangles(&[[0.0, 0.6, 100.0, 0.5]]);
+            let positions = positions(&mesh, 1.0);
+
+            assert_eq!(positions[0][1], 1.0);
+            assert_eq!(positions[2][1], 2.0);
+        }
+    }
+}
+
 mod solid {
     use crate::Buffer;
     use crate::graphics::Antialiasing;
@@ -620,6 +878,8 @@ mod solid {
     #[derive(Debug, Clone)]
     pub struct Pipeline {
         pub pipeline: wgpu::RenderPipeline,
+        /// Draws straight to the target, with a single sample.
+        pub direct: wgpu::RenderPipeline,
         pub constants_layout: wgpu::BindGroupLayout,
     }
 
@@ -704,39 +964,42 @@ mod solid {
                 ))),
             });
 
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("iced_wgpu::triangle::solid pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("solid_vs_main"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<mesh::SolidVertex2D>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array!(
-                            // Position
-                            0 => Float32x2,
-                            // Color
-                            1 => Float32x4,
-                        ),
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("solid_fs_main"),
-                    targets: &[Some(triangle::fragment_target(format))],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: triangle::primitive_state(),
-                depth_stencil: None,
-                multisample: triangle::multisample_state(antialiasing),
-                multiview_mask: None,
-                cache: None,
-            });
+            let pipeline = |antialiasing| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("iced_wgpu::triangle::solid pipeline"),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("solid_vs_main"),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: std::mem::size_of::<mesh::SolidVertex2D>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array!(
+                                // Position
+                                0 => Float32x2,
+                                // Color
+                                1 => Float32x4,
+                            ),
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("solid_fs_main"),
+                        targets: &[Some(triangle::fragment_target(format))],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: triangle::primitive_state(),
+                    depth_stencil: None,
+                    multisample: triangle::multisample_state(antialiasing),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
 
             Self {
-                pipeline,
+                pipeline: pipeline(antialiasing),
+                direct: pipeline(None),
                 constants_layout,
             }
         }
