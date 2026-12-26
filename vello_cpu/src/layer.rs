@@ -1,3 +1,5 @@
+#[cfg(feature = "geometry")]
+use crate::core::Vector;
 use crate::core::renderer::Quad;
 use crate::core::{self, Background, Color, Point, Rectangle, Svg, Transformation};
 use crate::graphics::damage;
@@ -268,10 +270,8 @@ impl Layer {
         );
 
         #[cfg(feature = "geometry")]
-        let primitives = damage::list(
-            &previous.primitives,
-            &current.primitives,
-            |item| match item {
+        let primitives = {
+            let bounds = |item: &Item<geometry::Primitive>| match item {
                 Item::Live(primitive) => vec![primitive.visible_bounds()],
                 Item::Group(primitives, group_bounds, transformation) => primitives
                     .as_slice()
@@ -283,19 +283,55 @@ impl Layer {
                 Item::Cached(_primitives, bounds, _transformation) => {
                     vec![*bounds]
                 }
-            },
-            |primitive_a, primitive_b| match (primitive_a, primitive_b) {
-                (
-                    Item::Cached(cache_a, bounds_a, transformation_a),
-                    Item::Cached(cache_b, bounds_b, transformation_b),
-                ) => {
-                    Arc::ptr_eq(cache_a, cache_b)
-                        && bounds_a == bounds_b
-                        && transformation_a == transformation_b
-                }
-                _ => false,
-            },
-        );
+            };
+
+            damage::diff(
+                &previous.primitives,
+                &current.primitives,
+                bounds,
+                |primitive_a, primitive_b| match (primitive_a, primitive_b) {
+                    (
+                        Item::Cached(cache_a, bounds_a, transformation_a),
+                        Item::Cached(cache_b, bounds_b, transformation_b),
+                    ) if bounds_a == bounds_b && transformation_a == transformation_b => {
+                        if Arc::ptr_eq(cache_a, cache_b) {
+                            return vec![];
+                        }
+
+                        // A cache redrawn in place, like a terminal on each
+                        // output: only what differs inside of it is damaged.
+                        // The primitives are drawn from the origin of the
+                        // visible part, so one that is cut there moves.
+                        let origin = bounds_a.position();
+
+                        if bounds_a
+                            .intersection(&current.bounds)
+                            .is_none_or(|visible| visible.position() != origin)
+                        {
+                            return vec![*bounds_a];
+                        }
+
+                        let origin = Vector::new(origin.x, origin.y);
+
+                        damage::list(
+                            cache_a,
+                            cache_b,
+                            |primitive| {
+                                (primitive.painted_bounds() + origin)
+                                    .intersection(bounds_a)
+                                    .into_iter()
+                                    .collect()
+                            },
+                            geometry::Primitive::is_same_fill,
+                        )
+                    }
+                    _ => bounds(primitive_a)
+                        .into_iter()
+                        .chain(bounds(primitive_b))
+                        .collect(),
+                },
+            )
+        };
 
         let images = damage::list(
             &previous.images,
@@ -458,6 +494,84 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    #[cfg(feature = "geometry")]
+    fn square(x: f64, color: Color) -> geometry::Primitive {
+        use vello_cpu::kurbo::Shape;
+
+        geometry::Primitive::Fill {
+            path: vello_cpu::kurbo::Rect::new(x, 0.0, x + 10.0, 10.0).to_path(0.1),
+            paint: vello_cpu::PaintType::Solid(crate::into_color(color)),
+            rule: vello_cpu::peniko::Fill::NonZero,
+        }
+    }
+
+    #[cfg(feature = "geometry")]
+    fn cached(primitives: Vec<geometry::Primitive>, clip_bounds: Rectangle) -> Layer {
+        let mut layer = layer(Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        });
+
+        layer.draw_primitive_cache(Arc::from(primitives), clip_bounds, Transformation::IDENTITY);
+
+        layer
+    }
+
+    #[cfg(feature = "geometry")]
+    #[test]
+    fn redrawn_cache_damages_only_the_primitives_that_changed() {
+        let bounds = Rectangle {
+            x: 50.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        };
+
+        let before = cached(
+            vec![square(0.0, Color::WHITE), square(40.0, Color::WHITE)],
+            bounds,
+        );
+        let same = cached(
+            vec![square(0.0, Color::WHITE), square(40.0, Color::WHITE)],
+            bounds,
+        );
+        let after = cached(
+            vec![square(0.0, Color::WHITE), square(40.0, Color::BLACK)],
+            bounds,
+        );
+
+        assert!(Layer::damage(&before, &same).is_empty());
+
+        // The second square, at the origin of the canvas in the window and
+        // with one pixel around it, cut by the canvas.
+        let expected = Rectangle {
+            x: 89.0,
+            y: 20.0,
+            width: 12.0,
+            height: 11.0,
+        };
+
+        assert_eq!(Layer::damage(&before, &after), vec![expected; 2]);
+    }
+
+    #[cfg(feature = "geometry")]
+    #[test]
+    fn redrawn_cache_cut_at_its_origin_is_damaged_whole() {
+        let bounds = Rectangle {
+            x: -50.0,
+            y: 0.0,
+            width: 100.0,
+            height: 50.0,
+        };
+
+        let before = cached(vec![square(60.0, Color::WHITE)], bounds);
+        let after = cached(vec![square(60.0, Color::BLACK)], bounds);
+
+        assert_eq!(Layer::damage(&before, &after), vec![bounds]);
     }
 
     #[test]
@@ -700,7 +814,7 @@ mod tests {
 
     #[cfg(feature = "geometry")]
     #[test]
-    fn cached_primitives_compare_by_pointer() {
+    fn cached_primitives_with_the_same_content_have_no_damage() {
         let bounds = Rectangle {
             x: 0.0,
             y: 0.0,
@@ -723,9 +837,10 @@ mod tests {
         // Same pointer, same bounds and transformation: no damage.
         assert!(Layer::damage(&with_cache(&cache), &with_cache(&cache)).is_empty());
 
-        // Same content but a different pointer: damage.
+        // Same content behind a different pointer, a cache redrawn to the same
+        // picture: no damage either.
         let other: Arc<[geometry::Primitive]> = Arc::from(vec![fill_primitive()]);
 
-        assert!(!Layer::damage(&with_cache(&cache), &with_cache(&other)).is_empty());
+        assert!(Layer::damage(&with_cache(&cache), &with_cache(&other)).is_empty());
     }
 }

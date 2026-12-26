@@ -59,6 +59,40 @@ impl Primitive {
             height: (bounds.y1 - bounds.y0) as f32,
         }
     }
+
+    /// Returns the bounds of every pixel the [`Primitive`] may touch: its
+    /// [`visible_bounds`](Self::visible_bounds) plus the stroke and the
+    /// antialiased edge.
+    pub fn painted_bounds(&self) -> Rectangle {
+        let stroke = match self {
+            Primitive::Fill { .. } => 0.0,
+            Primitive::Stroke { stroke, .. } => (stroke.width * stroke.miter_limit.max(2.0)) as f32,
+        };
+
+        self.visible_bounds().expand(stroke + 1.0)
+    }
+
+    /// Returns whether both are the same fill with a solid color. Anything
+    /// else is taken as different.
+    pub fn is_same_fill(&self, other: &Self) -> bool {
+        use peniko::Brush::Solid;
+
+        match (self, other) {
+            (
+                Primitive::Fill {
+                    path: path_a,
+                    paint: Solid(color_a),
+                    rule: rule_a,
+                },
+                Primitive::Fill {
+                    path: path_b,
+                    paint: Solid(color_b),
+                    rule: rule_b,
+                },
+            ) => color_a == color_b && rule_a == rule_b && path_a == path_b,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
