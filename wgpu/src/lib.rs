@@ -33,6 +33,7 @@ mod buffer;
 mod color;
 mod engine;
 mod nudge;
+mod presented;
 mod quad;
 mod text;
 mod triangle;
@@ -61,6 +62,7 @@ pub use primitive::Primitive;
 pub use geometry::Geometry;
 
 use crate::core::renderer;
+use crate::core::time::Instant;
 use crate::core::{Background, Color, Font, Point, Rectangle, Size, Transformation};
 use crate::graphics::mesh;
 use crate::graphics::text::{Editor, Paragraph};
@@ -75,6 +77,7 @@ pub struct Renderer {
     settings: renderer::Settings,
 
     layers: layer::Stack,
+    presented: presented::Presented,
     scale: Option<renderer::Scale>,
 
     quad: quad::State,
@@ -97,6 +100,7 @@ impl Renderer {
         Self {
             settings,
             layers: layer::Stack::new(),
+            presented: presented::Presented::default(),
             scale: None,
 
             quad: quad::State::new(),
@@ -122,6 +126,39 @@ impl Renderer {
         }
     }
 
+    /// Returns true if the window is already showing the current primitives.
+    fn is_presented(&mut self, viewport: &Viewport, background_color: Color) -> bool {
+        self.layers.merge();
+
+        let resources = self.resources();
+
+        self.presented.can_skip(
+            &self.layers,
+            viewport,
+            background_color,
+            resources,
+            Instant::now(),
+        )
+    }
+
+    fn record_presented(&mut self, viewport: &Viewport, background_color: Color) {
+        self.presented
+            .record(viewport, background_color, Instant::now());
+    }
+
+    fn resources(&mut self) -> presented::Resources {
+        presented::Resources {
+            fonts: graphics::text::font_system()
+                .read()
+                .expect("Read font system")
+                .version(),
+            #[cfg(any(feature = "svg", feature = "image"))]
+            images: self.image_cache.get_mut().version(),
+            #[cfg(not(any(feature = "svg", feature = "image")))]
+            images: 0,
+        }
+    }
+
     /// Record commands that draw the current primitives to the target texture view.
     ///
     /// You must call [`finish`](Self::finish) and [`recall`](Self::recall) when submitting
@@ -132,6 +169,10 @@ impl Renderer {
         target: &wgpu::TextureView,
         viewport: &Viewport,
     ) -> wgpu::CommandEncoder {
+        // The last frame must not keep anything alive while trimming
+        let resources = self.resources();
+        self.presented.forget(resources);
+
         let mut encoder =
             self.engine
                 .device
@@ -713,6 +754,7 @@ impl core::Renderer for Renderer {
     }
 
     fn reset(&mut self, new_bounds: Rectangle) {
+        self.presented.keep(&mut self.layers);
         self.layers.reset(new_bounds);
     }
 

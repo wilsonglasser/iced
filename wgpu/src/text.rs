@@ -34,6 +34,34 @@ pub enum Item {
     },
 }
 
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Group {
+                    transformation: a,
+                    text: text_a,
+                },
+                Self::Group {
+                    transformation: b,
+                    text: text_b,
+                },
+            ) => a == b && text_a == text_b,
+            (
+                Self::Cached {
+                    transformation: a,
+                    cache: cache_a,
+                },
+                Self::Cached {
+                    transformation: b,
+                    cache: cache_b,
+                },
+            ) => a == b && cache_a.text == cache_b.text,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Cache {
     id: Id,

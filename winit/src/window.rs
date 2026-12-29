@@ -90,6 +90,8 @@ where
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
                 redraw_at: None,
+                is_redraw_requested: false,
+                is_exposed: true,
                 frame_clock: FrameClock {
                     anchor: Instant::now(),
                     period: None,
@@ -196,6 +198,10 @@ where
     pub surface_error_at: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
+    /// Whether the next redraw was requested by us, and not by the system.
+    pub is_redraw_requested: bool,
+    /// Whether the window may have lost what it was showing.
+    pub is_exposed: bool,
     frame_clock: FrameClock,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(Rectangle, input_method::Purpose)>,
@@ -307,10 +313,16 @@ where
         self.surface_version = self.state.surface_version();
     }
 
+    /// Asks the system to redraw the window.
+    pub fn redraw(&mut self) {
+        self.is_redraw_requested = true;
+        self.raw.request_redraw();
+    }
+
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {
         match redraw_request {
             RedrawRequest::NextFrame => {
-                self.raw.request_redraw();
+                self.redraw();
                 self.redraw_at = None;
                 self.frame_burst += 1;
             }

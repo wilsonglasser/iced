@@ -925,11 +925,13 @@ impl Weak {
 }
 
 impl PartialEq for Weak {
+    /// Two references are equal only when they point to the same live text.
+    ///
+    /// Any change to the text moves it to a new allocation. Comparing what is
+    /// inside instead would take two editors with the same font and the same
+    /// size for one, whatever they say.
     fn eq(&self, other: &Self) -> bool {
-        match (self.raw.upgrade(), other.raw.upgrade()) {
-            (Some(p1), Some(p2)) => p1 == p2,
-            _ => false,
-        }
+        self.raw.strong_count() > 0 && self.raw.ptr_eq(&other.raw)
     }
 }
 

@@ -661,11 +661,13 @@ impl Weak {
 }
 
 impl PartialEq for Weak {
+    /// Two references are equal only when they point to the same live text.
+    ///
+    /// Any change to the text moves it to a new allocation. Comparing what is
+    /// inside instead would take two paragraphs with the same font and the same
+    /// size for one, whatever they say.
     fn eq(&self, other: &Self) -> bool {
-        match (self.raw.upgrade(), other.raw.upgrade()) {
-            (Some(p1), Some(p2)) => p1 == p2,
-            _ => false,
-        }
+        self.raw.strong_count() > 0 && self.raw.ptr_eq(&other.raw)
     }
 }
 
@@ -694,6 +696,24 @@ mod tests {
 
     /// Bounds should cover the ink of the span, without stretching to the
     /// line height.
+    #[test]
+    fn references_to_different_text_are_not_equal() {
+        // Same size and same metrics, but a different text.
+        let mut a = rich_paragraph(&[Span::new("ab")]);
+        let b = rich_paragraph(&[Span::new("ba")]);
+
+        assert_eq!(a, b);
+        assert_ne!(a.downgrade(), b.downgrade());
+
+        let before = a.downgrade();
+        assert_eq!(before, a.downgrade());
+
+        // Any change invalidates the previous reference.
+        a.resize(Size::new(500.0, f32::INFINITY));
+        assert_ne!(before, a.downgrade());
+        assert_ne!(before, before.clone());
+    }
+
     #[test]
     fn span_bounds_cover_ink() {
         let paragraph = rich_paragraph(&[Span::new("a"), Span::new("a").size(40.0)]);

@@ -226,15 +226,31 @@ pub async fn new(
     Compositor::request(settings, display, compatible_window, shell).await
 }
 
+/// The surface of a window.
+#[derive(Debug)]
+pub struct Surface {
+    raw: wgpu::Surface<'static>,
+    // Whether the surface may not be showing the last frame presented
+    is_stale: bool,
+}
+
 /// Presents the given primitives with the given [`Compositor`].
+///
+/// If the window is already showing exactly the same, this does nothing.
 pub fn present(
     renderer: &mut Renderer,
-    surface: &mut wgpu::Surface<'static>,
+    surface: &mut Surface,
     viewport: &Viewport,
     background_color: Color,
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
-    match surface.get_current_texture() {
+    if !surface.is_stale && renderer.is_presented(viewport, background_color) {
+        return Ok(());
+    }
+
+    surface.is_stale = true;
+
+    match surface.raw.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(frame) => {
             let view = &frame
                 .texture
@@ -251,6 +267,9 @@ pub fn present(
             on_pre_present();
             renderer.engine.queue.present(frame);
 
+            renderer.record_presented(viewport, background_color);
+            surface.is_stale = false;
+
             Ok(())
         }
         wgpu::CurrentSurfaceTexture::Suboptimal(_) | wgpu::CurrentSurfaceTexture::Outdated => {
@@ -265,7 +284,7 @@ pub fn present(
 
 impl graphics::Compositor for Compositor {
     type Renderer = Renderer;
-    type Surface = wgpu::Surface<'static>;
+    type Surface = Surface;
 
     async fn new(
         settings: backend::Settings,
@@ -300,13 +319,19 @@ impl graphics::Compositor for Compositor {
     }
 
     fn create_surface(&mut self, window: impl compositor::Window) -> Self::Surface {
-        self.instance
-            .create_surface(wgpu::SurfaceTarget::Window(Box::new(window)))
-            .expect("Create surface")
+        Surface {
+            raw: self
+                .instance
+                .create_surface(wgpu::SurfaceTarget::Window(Box::new(window)))
+                .expect("Create surface"),
+            is_stale: true,
+        }
     }
 
     fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32) {
-        surface.configure(
+        surface.is_stale = true;
+
+        surface.raw.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -320,6 +345,10 @@ impl graphics::Compositor for Compositor {
                 color_space: wgpu::SurfaceColorSpace::Auto,
             },
         );
+    }
+
+    fn invalidate_surface(&mut self, surface: &mut Self::Surface) {
+        surface.is_stale = true;
     }
 
     fn information(&self) -> compositor::Information {
