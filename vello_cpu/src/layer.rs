@@ -14,6 +14,55 @@ use std::sync::Arc;
 
 pub type Stack = layer::Stack<Layer>;
 
+/// How far the shadow of a quad goes beyond it.
+fn shadow_reach(quad: &Quad) -> f32 {
+    if quad.shadow.color.a > 0.0 {
+        // The shadow is drawn as a blurred, rounded rectangle,
+        // and its blur is cut off at 2.5 times the blur radius
+        //
+        // Source: `vello_cpu::RenderContext::fill_blurred_rounded_rect`,
+        // which inflates the rect by `2.5 * std_dev` before filling.
+        quad.shadow.offset.x.abs().max(quad.shadow.offset.y.abs()) + 2.5 * quad.shadow.blur_radius
+    } else {
+        0.0
+    }
+}
+
+/// The bounds of every pixel a quad may touch.
+pub fn painted_bounds(quad: &Quad) -> Rectangle {
+    quad.bounds.expand(1.0 + shadow_reach(quad))
+}
+
+/// The bounds a text may put ink on, before the transformation of its
+/// [`Item`], or `None` when they are not known.
+///
+/// Wider than the bounds that are damaged when it changes: a glyph that hangs
+/// over its neighbors has to be painted again along with them.
+pub fn ink_bounds(text: &Text) -> Option<Rectangle> {
+    const OVERHANG: f32 = 16.0;
+
+    match text {
+        Text::Paragraph {
+            paragraph,
+            position,
+            transformation,
+            ..
+        } => {
+            Some(Rectangle::new(*position, paragraph.min_bounds).expand(OVERHANG) * *transformation)
+        }
+        Text::Editor {
+            editor,
+            position,
+            transformation,
+            ..
+        } => Some(Rectangle::new(*position, editor.bounds).expand(OVERHANG) * *transformation),
+        Text::Cached { size, .. } => text
+            .visible_bounds()
+            .map(|bounds| bounds.expand(f32::from(*size))),
+        Text::Raw { .. } => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub bounds: Rectangle,
@@ -225,36 +274,33 @@ impl Layer {
                     return vec![];
                 };
 
-                vec![if quad.shadow.color.a > 0.0 {
-                    // The shadow is drawn as a blurred, rounded rectangle,
-                    // and its blur is cut off at 2.5 times the blur radius
-                    //
-                    // Source: `vello_cpu::RenderContext::fill_blurred_rounded_rect`,
-                    // which inflates the rect by `2.5 * std_dev` before filling.
-                    bounds.expand(
-                        quad.shadow.offset.x.abs().max(quad.shadow.offset.y.abs())
-                            + 2.5 * quad.shadow.blur_radius,
-                    )
-                } else {
-                    bounds
-                }]
+                vec![bounds.expand(shadow_reach(quad))]
             },
             |(quad_a, background_a), (quad_b, background_b)| {
                 quad_a == quad_b && background_a == background_b
             },
         );
 
+        let text_bounds = |item: &Item<Text>| -> Vec<Rectangle> {
+            item.as_slice()
+                .iter()
+                .filter_map(Text::visible_bounds)
+                .map(|bounds| bounds * item.transformation())
+                .collect()
+        };
+
         let text = damage::diff(
             &previous.text,
             &current.text,
-            |item| {
-                item.as_slice()
-                    .iter()
-                    .filter_map(Text::visible_bounds)
-                    .map(|bounds| bounds * item.transformation())
-                    .collect()
-            },
+            text_bounds,
             |text_a, text_b| {
+                if text_a.transformation() != text_b.transformation() {
+                    return text_bounds(text_a)
+                        .into_iter()
+                        .chain(text_bounds(text_b))
+                        .collect();
+                }
+
                 damage::list(
                     text_a.as_slice(),
                     text_b.as_slice(),
@@ -272,14 +318,20 @@ impl Layer {
         #[cfg(feature = "geometry")]
         let primitives = {
             let bounds = |item: &Item<geometry::Primitive>| match item {
-                Item::Live(primitive) => vec![primitive.visible_bounds()],
-                Item::Group(primitives, group_bounds, transformation) => primitives
-                    .as_slice()
-                    .iter()
-                    .map(geometry::Primitive::visible_bounds)
-                    .map(|bounds| bounds * *transformation)
-                    .filter_map(|bounds| bounds.intersection(group_bounds))
-                    .collect(),
+                Item::Live(_) | Item::Group(..) => {
+                    // Drawn from the origin of its visible part
+                    let Some(visible) = item.clip_bounds().intersection(&current.bounds) else {
+                        return vec![];
+                    };
+
+                    item.as_slice()
+                        .iter()
+                        .map(|primitive| {
+                            primitive.painted_bounds() + Vector::new(visible.x, visible.y)
+                        })
+                        .filter_map(|bounds| bounds.intersection(&visible))
+                        .collect()
+                }
                 Item::Cached(_primitives, bounds, _transformation) => {
                     vec![*bounds]
                 }
