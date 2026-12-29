@@ -97,26 +97,70 @@ impl Text {
                 .intersection(clip_bounds)
                 .map(|bounds| bounds * *transformation),
             Text::Cached {
+                content,
                 bounds,
                 clip_bounds,
+                size,
+                align_x,
                 align_y,
                 line_height,
                 ..
             } => {
-                let height = bounds.height.max(f32::from(*line_height));
+                let line_height = f32::from(*line_height);
+
+                // A text of a canvas has no height of its own and, most of the
+                // time, no width either. What it can cover is worked out here,
+                // or one changed word would damage everything below it.
+                let is_unbounded = bounds.width.is_infinite() && bounds.height.is_infinite();
+
+                let (width, height, overhang) = if is_unbounded {
+                    let lines = content.split(is_line_break);
+
+                    let width = if content.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+                        // No glyph of these is wider than two ems
+                        content.len() as f32 * f32::from(*size) * 2.0
+                    } else {
+                        f32::INFINITY
+                    };
+
+                    // Accents and fallback fonts may leave the line
+                    (
+                        width,
+                        lines.count() as f32 * line_height,
+                        f32::from(*size) / 2.0,
+                    )
+                } else {
+                    (bounds.width, bounds.height.max(line_height), 0.0)
+                };
+
                 let y = match align_y {
                     alignment::Vertical::Top => bounds.y,
                     alignment::Vertical::Center => bounds.y - height / 2.0,
                     alignment::Vertical::Bottom => bounds.y - height,
                 };
 
-                Rectangle::new(Point::new(bounds.x, y), Size::new(bounds.width, height))
-                    .expand(1.0)
+                let (x, width) = match align_x {
+                    Alignment::Center | Alignment::Right if is_unbounded => {
+                        (clip_bounds.x, clip_bounds.width)
+                    }
+                    _ => (bounds.x, width),
+                };
+
+                Rectangle::new(Point::new(x, y), Size::new(width, height))
+                    .expand(overhang + 1.0)
                     .intersection(clip_bounds)
             }
             Text::Raw { raw, .. } => Some(raw.clip_bounds),
         }
     }
+}
+
+/// Whether a new line of text may start after the character.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 #[cfg(test)]
@@ -203,6 +247,57 @@ mod tests {
         let bounds = text.visible_bounds().expect("visible bounds");
         assert!((bounds.x - 9.0).abs() < 0.001, "x was {}", bounds.x);
         assert!((bounds.y - 49.0).abs() < 0.001, "y was {}", bounds.y);
+    }
+
+    fn canvas_text(content: &str, align_x: Alignment) -> Text {
+        Text::Cached {
+            content: content.to_owned(),
+            bounds: Rectangle {
+                x: 100.0,
+                y: 100.0,
+                width: f32::INFINITY,
+                height: f32::INFINITY,
+            },
+            color: Color::BLACK,
+            size: Pixels(10.0),
+            line_height: Pixels(20.0),
+            font: Font::DEFAULT,
+            align_x,
+            align_y: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::default(),
+            ellipsis: Ellipsis::default(),
+            clip_bounds: viewport(),
+        }
+    }
+
+    #[test]
+    fn canvas_text_covers_its_own_lines_only() {
+        let bounds = |content, align_x| {
+            canvas_text(content, align_x)
+                .visible_bounds()
+                .expect("visible bounds")
+        };
+
+        // Half an em and a pixel around the text
+        assert_eq!(
+            bounds("abc", Alignment::Left),
+            Rectangle {
+                x: 94.0,
+                y: 94.0,
+                width: 72.0,
+                height: 32.0
+            }
+        );
+        assert_eq!(bounds("abc\nd", Alignment::Left).height, 52.0);
+
+        // The width of anything else is not known
+        let wide = bounds("\u{4f60}", Alignment::Left);
+        assert_eq!((wide.x, wide.width, wide.height), (94.0, 906.0, 32.0));
+
+        // The anchor is not on the left
+        let centered = bounds("abc", Alignment::Center);
+        assert_eq!((centered.x, centered.width), (0.0, 1000.0));
     }
 
     #[test]

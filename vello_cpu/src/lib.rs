@@ -43,9 +43,13 @@ pub struct Renderer {
     #[cfg(feature = "svg")]
     vector: vector::Pipeline,
     scale: Option<renderer::Scale>,
+    partial_frames: usize,
 }
 
 impl Renderer {
+    /// How many partial frames in a row go without trimming the caches.
+    const TRIM_INTERVAL: usize = 120;
+
     pub fn new(settings: renderer::Settings) -> Self {
         Self {
             settings,
@@ -56,6 +60,7 @@ impl Renderer {
             #[cfg(feature = "svg")]
             vector: vector::Pipeline::new(),
             scale: None,
+            partial_frames: 0,
         }
     }
 
@@ -70,25 +75,58 @@ impl Renderer {
         viewport: &Viewport,
         background_color: Color,
     ) {
+        self.draw_damaged(renderer, viewport, background_color, &Damage::full());
+    }
+
+    /// Draws what may paint inside of the given [`Damage`].
+    ///
+    /// The caller is the one that clips the scene to it.
+    fn draw_damaged(
+        &mut self,
+        renderer: &mut vello_cpu::RenderContext,
+        viewport: &Viewport,
+        background_color: Color,
+        damage: &Damage,
+    ) {
         use vello_cpu::kurbo::Shape;
 
         let scale = vello_cpu::kurbo::Affine::scale(f64::from(viewport.scale_factor()));
 
-        renderer.set_transform(scale);
+        // A single region clips each layer by itself
+        let screen = damage
+            .single_region()
+            .unwrap_or(Rectangle::with_size(Size::new(
+                viewport.physical_width() as f32,
+                viewport.physical_height() as f32,
+            )));
+
+        renderer.reset_transform();
         renderer.set_paint(into_color(background_color));
-        renderer.fill_rect(&into_rect(Rectangle::with_size(viewport.logical_size())));
+        renderer.fill_rect(&into_rect(screen));
 
         self.layers.merge();
 
         for layer in self.layers.iter() {
             // What the layer clip below covers, in physical pixels: an inner
             // clip that holds all of it changes nothing and is not pushed.
-            let layer_clip = layer.bounds * Transformation::scale(viewport.scale_factor());
+            let Some(layer_clip) = (layer.bounds * viewport.scale_factor()).intersection(&screen)
+            else {
+                continue;
+            };
 
+            if !damage.reaches(layer_clip) {
+                continue;
+            }
+
+            renderer.reset_transform();
+            renderer.push_clip_path(&into_rect(layer_clip).to_path(ACCURACY));
             renderer.set_transform(scale);
-            renderer.push_clip_path(&into_rect(layer.bounds).to_path(ACCURACY));
 
             for (quad, background) in &layer.quads {
+                if !damage.reaches(layer::painted_bounds(quad) * viewport.scale_factor()) {
+                    continue;
+                }
+
                 let shadow = quad.shadow;
 
                 if shadow.color.a > 0.0 {
@@ -149,11 +187,17 @@ impl Renderer {
                     continue;
                 };
 
+                if !damage.reaches(clip_bounds * viewport.scale_factor()) {
+                    continue;
+                }
+
                 let clipped = push_inner_clip(
                     renderer,
                     clip_bounds * Transformation::scale(viewport.scale_factor()),
                     layer_clip,
                 );
+                let origin = core::Vector::new(clip_bounds.x, clip_bounds.y);
+
                 renderer.set_transform(
                     kurbo::Affine::scale(f64::from(viewport.scale_factor())).pre_translate(
                         kurbo::Vec2 {
@@ -164,6 +208,12 @@ impl Renderer {
                 );
 
                 for primitive in group.as_slice() {
+                    if !damage
+                        .reaches((primitive.painted_bounds() + origin) * viewport.scale_factor())
+                    {
+                        continue;
+                    }
+
                     match primitive {
                         geometry::Primitive::Fill { path, paint, rule } => {
                             renderer.set_paint(paint.clone());
@@ -190,6 +240,10 @@ impl Renderer {
             }
 
             for image in &layer.images {
+                if !damage.reaches(image.bounds().expand(1.0) * viewport.scale_factor()) {
+                    continue;
+                }
+
                 match image {
                     #[cfg(feature = "image")]
                     iced_graphics::Image::Raster {
@@ -233,13 +287,19 @@ impl Renderer {
                 }
             }
 
-            // A canvas hands over one text per run, often one per glyph, all
-            // with the clip of the canvas. The clip stays pushed until a text
-            // needs another one, so it is not rasterized again for each.
-            let mut text_clip = None;
+            // Glyphs are cut to the clip one by one, as they are rectangles in
+            // whole pixels. A clip in place would cost a pass for each of them.
+            renderer.pop_clip();
 
             for item in &layer.text {
                 for text in item.as_slice() {
+                    if !damage.is_full()
+                        && let Some(bounds) = layer::ink_bounds(text)
+                        && !damage.reaches(bounds * item.transformation() * viewport.scale_factor())
+                    {
+                        continue;
+                    }
+
                     match text {
                         Text::Paragraph {
                             paragraph,
@@ -251,12 +311,11 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            switch_text_clip(
-                                renderer,
-                                &mut text_clip,
-                                *clip_bounds * transformation,
-                                layer_clip,
-                            );
+                            let Some(clip) =
+                                (*clip_bounds * transformation).intersection(&layer_clip)
+                            else {
+                                continue;
+                            };
 
                             self.text.draw_paragraph(
                                 paragraph,
@@ -264,6 +323,7 @@ impl Renderer {
                                 *color,
                                 renderer,
                                 transformation,
+                                clip,
                             );
                         }
                         Text::Editor {
@@ -276,12 +336,11 @@ impl Renderer {
                             let transformation =
                                 Transformation::scale(viewport.scale_factor()) * *transformation;
 
-                            switch_text_clip(
-                                renderer,
-                                &mut text_clip,
-                                *clip_bounds * transformation,
-                                layer_clip,
-                            );
+                            let Some(clip) =
+                                (*clip_bounds * transformation).intersection(&layer_clip)
+                            else {
+                                continue;
+                            };
 
                             self.text.draw_editor(
                                 editor,
@@ -289,6 +348,7 @@ impl Renderer {
                                 *color,
                                 renderer,
                                 transformation,
+                                clip,
                             );
                         }
                         Text::Cached {
@@ -308,13 +368,11 @@ impl Renderer {
                             let transformation = Transformation::scale(viewport.scale_factor())
                                 * item.transformation();
 
-                            let Some(clip_bounds) = (*clip_bounds * transformation)
-                                .intersection(&(layer.bounds * transformation))
+                            let Some(clip) =
+                                (*clip_bounds * transformation).intersection(&layer_clip)
                             else {
                                 continue;
                             };
-
-                            switch_text_clip(renderer, &mut text_clip, clip_bounds, layer_clip);
 
                             self.text.draw_cached(
                                 content,
@@ -330,6 +388,7 @@ impl Renderer {
                                 *ellipsis,
                                 renderer,
                                 transformation,
+                                clip,
                             );
                         }
                         Text::Raw {
@@ -353,12 +412,11 @@ impl Renderer {
                                 ),
                             );
 
-                            switch_text_clip(
-                                renderer,
-                                &mut text_clip,
-                                clip_bounds * transformation,
-                                layer_clip,
-                            );
+                            let Some(clip) =
+                                (clip_bounds * transformation).intersection(&layer_clip)
+                            else {
+                                continue;
+                            };
 
                             self.text.draw_raw(
                                 &buffer,
@@ -366,19 +424,22 @@ impl Renderer {
                                 raw.color,
                                 renderer,
                                 transformation,
+                                clip,
                             );
                         }
                     }
                 }
             }
-
-            if text_clip.is_some() {
-                renderer.pop_clip();
-            }
-
-            renderer.pop_clip();
         }
 
+        // What a partial frame skips is still on the screen, so it stays cached
+        // for a while.
+        if !damage.is_full() && self.partial_frames < Self::TRIM_INTERVAL {
+            self.partial_frames += 1;
+            return;
+        }
+
+        self.partial_frames = 0;
         self.text.trim_cache();
 
         #[cfg(feature = "image")]
@@ -386,6 +447,73 @@ impl Renderer {
 
         #[cfg(feature = "svg")]
         self.vector.trim_cache();
+    }
+}
+
+/// The regions of the screen a frame repaints, in physical pixels.
+struct Damage {
+    /// `None` is all of it.
+    regions: Option<Vec<Rectangle>>,
+}
+
+impl Damage {
+    fn full() -> Self {
+        Self { regions: None }
+    }
+
+    fn partial(regions: &[softbuffer::Rect], viewport: &Viewport) -> Self {
+        let is_full = regions.iter().any(|region| {
+            region.x == 0
+                && region.y == 0
+                && region.width.get() >= viewport.physical_width()
+                && region.height.get() >= viewport.physical_height()
+        });
+
+        if is_full {
+            return Self::full();
+        }
+
+        Self {
+            regions: Some(
+                regions
+                    .iter()
+                    .map(|region| Rectangle {
+                        x: region.x as f32,
+                        y: region.y as f32,
+                        width: region.width.get() as f32,
+                        height: region.height.get() as f32,
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        self.regions.is_none()
+    }
+
+    /// The region, when there is only one.
+    fn single_region(&self) -> Option<Rectangle> {
+        match self.regions.as_deref() {
+            Some([region]) => Some(*region),
+            _ => None,
+        }
+    }
+
+    /// Returns whether something painted in the given bounds, in physical
+    /// pixels, may show in the [`Damage`].
+    fn reaches(&self, bounds: Rectangle) -> bool {
+        let Some(regions) = &self.regions else {
+            return true;
+        };
+
+        // Written so that bounds that are not a number are drawn
+        !regions.iter().all(|region| {
+            bounds.x - 1.0 > region.x + region.width
+                || bounds.y - 1.0 > region.y + region.height
+                || bounds.x + bounds.width + 1.0 < region.x
+                || bounds.y + bounds.height + 1.0 < region.y
+        })
     }
 }
 
@@ -905,45 +1033,83 @@ fn draw_to_buffer(
         }
     }
 
-    let mut clip = vello_cpu::kurbo::BezPath::new();
+    let regions = damage;
+    let damage = Damage::partial(regions, viewport);
+    let is_clipped = !damage.is_full() && damage.single_region().is_none();
 
-    for region in damage {
-        clip.extend(
-            vello_cpu::kurbo::Rect {
-                x0: f64::from(region.x),
-                y0: f64::from(region.y),
-                x1: f64::from(region.x + u32::from(region.width)),
-                y1: f64::from(region.y + u32::from(region.height)),
-            }
-            .to_path(ACCURACY),
-        );
+    if is_clipped {
+        let mut clip = vello_cpu::kurbo::BezPath::new();
+
+        for region in regions {
+            clip.extend(
+                vello_cpu::kurbo::Rect {
+                    x0: f64::from(region.x),
+                    y0: f64::from(region.y),
+                    x1: f64::from(region.x + u32::from(region.width)),
+                    y1: f64::from(region.y + u32::from(region.height)),
+                }
+                .to_path(ACCURACY),
+            );
+        }
+
+        vello.push_clip_path(&clip);
     }
 
-    vello.push_clip_path(&clip);
+    renderer.draw_damaged(vello, viewport, background_color, &damage);
 
-    let scale = vello_cpu::kurbo::Affine::scale(f64::from(viewport.scale_factor()));
-    vello.set_transform(scale);
+    if is_clipped {
+        vello.pop_clip();
+    }
 
-    renderer.draw(vello, viewport, background_color);
-
-    vello.pop_clip();
     vello.flush();
 
-    let pixmap = vello_cpu::PixmapMut::new(
-        viewport.physical_width() as u16,
-        viewport.physical_height() as u16,
-        buffer,
-    )
-    .expect("Buffer size matches renderer dimensions");
+    // Rasterizing reads and writes back every row it is given, whatever the
+    // clip, so it is given only the ones that are damaged.
+    let row_bytes = viewport.physical_width() as usize * 4;
 
-    vello.render_with(
-        pixmap,
-        resources,
-        vello_cpu::RasterizerSettings {
-            target_init: vello_cpu::TargetInit::SrcOver,
-            ..Default::default()
-        },
-    );
+    for rows in damaged_rows(regions) {
+        let pixmap = vello_cpu::PixmapMut::new(
+            viewport.physical_width() as u16,
+            (rows.end - rows.start) as u16,
+            &mut buffer[rows.start as usize * row_bytes..rows.end as usize * row_bytes],
+        )
+        .expect("Buffer size matches renderer dimensions");
+
+        vello.render_with(
+            pixmap,
+            resources,
+            vello_cpu::RasterizerSettings {
+                target_init: vello_cpu::TargetInit::SrcOver,
+                offset: (0, -(rows.start as i32)),
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// The rows of pixels that hold the damage, in order and apart.
+fn damaged_rows(damage: &[softbuffer::Rect]) -> Vec<std::ops::Range<u32>> {
+    /// Every pass goes over the whole scene again, so rows this close
+    /// together share one.
+    const GAP: u32 = 32;
+
+    let mut rows: Vec<_> = damage
+        .iter()
+        .map(|region| region.y..region.y + region.height.get())
+        .collect();
+
+    rows.sort_by_key(|rows| rows.start);
+    rows.dedup_by(|next, rows| {
+        let is_close = next.start <= rows.end + GAP;
+
+        if is_close {
+            rows.end = rows.end.max(next.end);
+        }
+
+        is_close
+    });
+
+    rows
 }
 
 fn physical_damage(
@@ -1390,29 +1556,6 @@ fn full_damage(viewport: &Viewport) -> Vec<softbuffer::Rect> {
     .collect()
 }
 
-/// Makes `clip` the active inner clip of the text being drawn, leaving the
-/// current one in place when it is the same.
-///
-/// The transform of the renderer must be the identity, as every text leaves it.
-fn switch_text_clip(
-    renderer: &mut vello_cpu::RenderContext,
-    active: &mut Option<Rectangle>,
-    clip: Rectangle,
-    layer_clip: Rectangle,
-) {
-    if *active == Some(clip) {
-        return;
-    }
-
-    if active.take().is_some() {
-        renderer.pop_clip();
-    }
-
-    if push_inner_clip(renderer, clip, layer_clip) {
-        *active = Some(clip);
-    }
-}
-
 /// Pushes `clip` (physical pixels) unless it holds all of `layer_clip`,
 /// the clip already in place for the layer: intersecting with it would
 /// change no pixel, and every push costs a clip pass (a flush of the
@@ -1432,4 +1575,255 @@ fn push_inner_clip(
     renderer.push_clip_path(&into_rect(clip).to_path(ACCURACY));
 
     true
+}
+
+/// Partial frames against whole ones: whatever a frame changes, the buffer has
+/// to end up as if everything had been painted again.
+#[cfg(all(test, feature = "geometry"))]
+mod partial_frames {
+    use super::*;
+    use crate::geometry::Geometry;
+    use iced_graphics::cache::{self, Cached as _};
+    use iced_graphics::core::renderer::{Quad, Renderer as _};
+    use iced_graphics::core::{Font, Pixels, Shadow, Vector};
+    use iced_graphics::geometry::frame::Backend as _;
+    use iced_graphics::geometry::{self as canvas, Renderer as _};
+
+    const WIDTH: f32 = 400.0;
+    const HEIGHT: f32 = 240.0;
+    const ROWS: usize = 12;
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+
+            (self.0 >> 33) as usize % limit
+        }
+    }
+
+    /// A terminal in a window: runs of text over some cells with a background,
+    /// and a floating card with a shadow.
+    #[derive(Clone)]
+    struct Screen {
+        rows: Vec<Vec<(&'static str, usize)>>,
+        cells: Vec<(usize, usize)>,
+        card: Option<f32>,
+    }
+
+    impl Screen {
+        const WORDS: [&'static str; 8] = [
+            "jj ff",
+            "cargo test",
+            "W",
+            "\u{4f60}\u{597d}",
+            "\u{25a0}",
+            "A\u{30a}\u{323}g",
+            "one\ntwo",
+            "_|_",
+        ];
+
+        fn change(&mut self, random: &mut Random) {
+            match random.below(6) {
+                0 => self.rows.rotate_left(1),
+                1 => self.card = (random.below(2) == 0).then(|| random.below(200) as f32),
+                2 => self.cells.push((random.below(20), random.below(ROWS))),
+                3 if !self.cells.is_empty() => {
+                    let _ = self.cells.remove(random.below(self.cells.len()));
+                }
+                4 => {
+                    let row = random.below(ROWS);
+                    let _ = self.rows[row].pop();
+                }
+                _ => {
+                    let row = random.below(ROWS);
+                    let at = random.below(self.rows[row].len() + 1);
+                    let run = (Self::WORDS[random.below(8)], random.below(3));
+
+                    self.rows[row].insert(at, run);
+                    self.rows[row].truncate(6);
+                }
+            }
+        }
+
+        fn draw(&self, renderer: &mut Renderer, is_cached: bool) {
+            let bounds = Rectangle::with_size(Size::new(WIDTH, HEIGHT));
+            let colors = [Color::WHITE, Color::from_rgb(0.9, 0.3, 0.2), Color::BLACK];
+
+            renderer.reset(bounds);
+            renderer.start_layer(bounds);
+
+            let mut frame = renderer.new_frame(bounds.shrink(7.0));
+
+            for (column, row) in &self.cells {
+                frame.fill_rectangle(
+                    Point::new(*column as f32 * 19.3, *row as f32 * 18.0),
+                    Size::new(19.3, 18.0),
+                    Color::from_rgb(0.1, 0.4, 0.5),
+                );
+            }
+
+            for (row, runs) in self.rows.iter().enumerate() {
+                for (i, (word, color)) in runs.iter().enumerate() {
+                    frame.fill_text(canvas::Text {
+                        content: (*word).to_owned(),
+                        position: Point::new(i as f32 * 62.0, row as f32 * 18.0),
+                        color: colors[*color],
+                        size: Pixels(14.0),
+                        font: Font::MONOSPACE,
+                        ..canvas::Text::default()
+                    });
+                }
+            }
+
+            // Like a canvas that redraws its cache, or one that has none
+            let geometry = if is_cached {
+                let cache = frame.into_geometry().cache(cache::Group::unique(), None);
+
+                Geometry::load(&cache)
+            } else {
+                frame.into_geometry()
+            };
+
+            renderer.draw_geometry(geometry);
+            renderer.end_layer();
+
+            if let Some(x) = self.card {
+                renderer.start_layer(bounds);
+                renderer.fill_quad(
+                    Quad {
+                        bounds: Rectangle::new(Point::new(x, 60.0), Size::new(120.0, 70.0)),
+                        border: iced_graphics::core::border::rounded(9),
+                        shadow: Shadow {
+                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.6),
+                            offset: Vector::new(3.0, 5.0),
+                            blur_radius: 11.0,
+                        },
+                        ..Quad::default()
+                    },
+                    Background::Color(Color::from_rgb(0.2, 0.2, 0.3)),
+                );
+                renderer.end_layer();
+            }
+        }
+    }
+
+    fn assert_partial_frames(scale: f32, is_cached: bool) {
+        let physical = Size::new((WIDTH * scale) as u32, (HEIGHT * scale) as u32);
+        let viewport = Viewport::with_physical_size(
+            physical,
+            renderer::Scale {
+                window: 1.0,
+                application: scale,
+            },
+        );
+        let background = Color::from_rgb(0.07, 0.08, 0.1);
+        let size = (physical.width * physical.height) as usize * 4;
+
+        let mut random = Random(7);
+        let mut renderer = Renderer::new(renderer::Settings::default());
+        let mut vello =
+            vello_cpu::RenderContext::new(physical.width as u16, physical.height as u16);
+        let mut resources = vello_cpu::Resources::new();
+
+        let mut screen = Screen {
+            rows: vec![vec![("cargo test", 0), ("jj ff", 1)]; ROWS],
+            cells: vec![(3, 4), (4, 4)],
+            card: None,
+        };
+        let mut buffer = vec![0; size];
+        let mut previous: Option<Frame> = None;
+        let mut partial = 0;
+
+        for i in 0..300 {
+            for _ in 0..random.below(3) {
+                screen.change(&mut random);
+            }
+
+            screen.draw(&mut renderer, is_cached);
+
+            let regions: Vec<_> = previous
+                .as_ref()
+                .map(|previous| {
+                    physical_damage(previous.damage(renderer.layers()), &viewport).collect()
+                })
+                .unwrap_or_else(|| full_damage(&viewport));
+
+            if !Damage::partial(&regions, &viewport).is_full() {
+                partial += 1;
+            }
+
+            previous = Some(Frame {
+                background,
+                layers: renderer.layers().to_vec(),
+            });
+
+            draw_to_buffer(
+                &mut renderer,
+                &mut vello,
+                &mut resources,
+                &viewport,
+                background,
+                &mut buffer,
+                &regions,
+            );
+
+            let mut whole = vec![0; size];
+            draw_to_buffer(
+                &mut renderer,
+                &mut vello,
+                &mut resources,
+                &viewport,
+                background,
+                &mut whole,
+                &full_damage(&viewport),
+            );
+
+            // Rounding while blending may be off by one
+            let wrong = buffer
+                .iter()
+                .zip(&whole)
+                .position(|(a, b)| a.abs_diff(*b) > 1)
+                .map(|at| {
+                    (
+                        at / 4 % physical.width as usize,
+                        at / 4 / physical.width as usize,
+                    )
+                });
+
+            assert_eq!(
+                wrong, None,
+                "frame {i} at scale {scale}, damage {regions:?}"
+            );
+        }
+
+        assert!(partial > 200, "only {partial} partial frames");
+    }
+
+    #[test]
+    fn partial_frames_match_whole_ones() {
+        for scale in [1.0, 1.25, 2.0] {
+            assert_partial_frames(scale, false);
+            assert_partial_frames(scale, true);
+        }
+    }
+
+    #[test]
+    fn only_damaged_rows_are_rasterized() {
+        let rect = |y: u32, height: u32| softbuffer::Rect {
+            x: 0,
+            y,
+            width: NonZeroU32::MIN,
+            height: NonZeroU32::new(height).expect("Non-zero height"),
+        };
+
+        assert_eq!(
+            damaged_rows(&[rect(500, 20), rect(0, 100), rect(10, 5), rect(110, 10)]),
+            vec![0..120, 500..520]
+        );
+    }
 }

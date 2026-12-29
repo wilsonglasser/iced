@@ -1,6 +1,6 @@
 use crate::core::alignment;
 use crate::core::text::{Alignment, Ellipsis, Shaping, Wrapping};
-use crate::core::{Color, Font, Pixels, Point, Rectangle, Transformation};
+use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Transformation, Vector};
 use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::cosmic_text;
 use crate::graphics::text::editor;
@@ -45,6 +45,7 @@ impl Pipeline {
         color: Color,
         renderer: &mut vello_cpu::RenderContext,
         transformation: Transformation,
+        clip: Rectangle,
     ) {
         let Some(paragraph) = paragraph.upgrade() else {
             return;
@@ -60,6 +61,7 @@ impl Pipeline {
             color,
             renderer,
             transformation,
+            clip,
         );
     }
 
@@ -70,6 +72,7 @@ impl Pipeline {
         color: Color,
         renderer: &mut vello_cpu::RenderContext,
         transformation: Transformation,
+        clip: Rectangle,
     ) {
         let Some(editor) = editor.upgrade() else {
             return;
@@ -85,6 +88,7 @@ impl Pipeline {
             color,
             renderer,
             transformation,
+            clip,
         );
     }
 
@@ -103,6 +107,7 @@ impl Pipeline {
         ellipsis: Ellipsis,
         renderer: &mut vello_cpu::RenderContext,
         transformation: Transformation,
+        clip: Rectangle,
     ) {
         let line_height = f32::from(line_height);
 
@@ -147,6 +152,7 @@ impl Pipeline {
             color,
             renderer,
             transformation,
+            clip,
         );
     }
 
@@ -157,6 +163,7 @@ impl Pipeline {
         color: Color,
         renderer: &mut vello_cpu::RenderContext,
         transformation: Transformation,
+        clip: Rectangle,
     ) {
         let mut font_system = font_system().write().expect("Write font system");
 
@@ -168,6 +175,7 @@ impl Pipeline {
             color,
             renderer,
             transformation,
+            clip,
         );
     }
 
@@ -185,6 +193,7 @@ fn draw(
     color: Color,
     renderer: &mut vello_cpu::RenderContext,
     transformation: Transformation,
+    clip: Rectangle,
 ) {
     let position = position * transformation;
 
@@ -202,6 +211,21 @@ fn draw(
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
             ) {
+                let position = Point {
+                    x: physical_glyph.x as f32 + placement.left as f32,
+                    y: physical_glyph.y as f32 - placement.top as f32
+                        + run.line_y * transformation.scale_factor(),
+                }
+                .round();
+
+                let Some(visible) = Rectangle::new(
+                    position,
+                    Size::new(f32::from(pixmap.width()), f32::from(pixmap.height())),
+                )
+                .intersection(&clip) else {
+                    continue;
+                };
+
                 let opacity =
                     color.a * glyph.color_opt.map(|c| c.a() as f32 / 255.0).unwrap_or(1.0);
 
@@ -214,24 +238,14 @@ fn draw(
                     },
                 ));
 
-                let position = Point {
-                    x: physical_glyph.x as f32 + placement.left as f32,
-                    y: physical_glyph.y as f32 - placement.top as f32
-                        + run.line_y * transformation.scale_factor(),
-                }
-                .round();
-
                 renderer.set_transform(vello_cpu::kurbo::Affine::translate((
                     f64::from(position.x),
                     f64::from(position.y),
                 )));
 
-                renderer.fill_rect(&crate::into_rect(Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: f32::from(pixmap.width()),
-                    height: f32::from(pixmap.height()),
-                }));
+                renderer.fill_rect(&crate::into_rect(
+                    visible - Vector::new(position.x, position.y),
+                ));
 
                 renderer.reset_transform();
             }
