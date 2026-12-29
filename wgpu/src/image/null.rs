@@ -1,6 +1,6 @@
 pub use crate::graphics::Image;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Batch;
 
 impl Batch {

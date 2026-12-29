@@ -960,7 +960,7 @@ async fn run_instance<P>(
                 match event {
                     Awakening::NewEvents(event::StartCause::Init) => {
                         for (_id, window) in window_manager.iter_mut() {
-                            window.raw.request_redraw();
+                            window.redraw();
                         }
                     }
                     Awakening::NewEvents(event::StartCause::ResumeTimeReached { .. }) => {
@@ -970,7 +970,7 @@ async fn run_instance<P>(
                             if let Some(redraw_at) = window.redraw_at
                                 && redraw_at <= now
                             {
-                                window.raw.request_redraw();
+                                window.redraw();
                                 window.redraw_at = None;
                             }
                         }
@@ -1014,7 +1014,7 @@ async fn run_instance<P>(
                         };
 
                         events.push((id, core::Event::Window(event)));
-                        window.raw.request_redraw();
+                        window.redraw();
                     }
                     Awakening::Files {
                         window_id,
@@ -1038,7 +1038,7 @@ async fn run_instance<P>(
                             )
                         }));
 
-                        window.raw.request_redraw();
+                        window.redraw();
                     }
                     Awakening::Action(action) => {
                         run_action(
@@ -1081,6 +1081,15 @@ async fn run_instance<P>(
                         }
 
                         let frame_time = Instant::now();
+
+                        // The system asks for a redraw on its own when the window lost
+                        // what it was showing
+                        let is_requested = std::mem::take(&mut window.is_redraw_requested);
+                        let is_exposed = std::mem::take(&mut window.is_exposed);
+
+                        if is_exposed || !is_requested {
+                            current_compositor.invalidate_surface(&mut window.surface);
+                        }
 
                         // Window was resized between redraws
                         if window.surface_version != window.state.surface_version() {
@@ -1193,7 +1202,7 @@ async fn run_instance<P>(
                                         continue;
                                     }
 
-                                    window.raw.request_redraw();
+                                    window.redraw();
                                 }
 
                                 let Some(next_compositor) = compositor.as_mut() else {
@@ -1285,7 +1294,7 @@ async fn run_instance<P>(
                                 compositor::SurfaceError::Timeout => {
                                     present_span.finish();
 
-                                    window.raw.request_redraw();
+                                    window.redraw();
                                 }
                                 compositor::SurfaceError::Lost
                                 | compositor::SurfaceError::Outdated
@@ -1312,7 +1321,7 @@ async fn run_instance<P>(
                                         }
 
                                         window.configure_surface(current_compositor);
-                                        window.raw.request_redraw();
+                                        window.redraw();
                                     }
                                 }
                             },
@@ -1341,7 +1350,8 @@ async fn run_instance<P>(
                         match window_event {
                             winit::event::WindowEvent::SurfaceResized(_)
                             | winit::event::WindowEvent::Occluded(false) => {
-                                window.raw.request_redraw();
+                                window.is_exposed = true;
+                                window.redraw();
                             }
                             winit::event::WindowEvent::ThemeChanged(theme) => {
                                 let mode = conversion::theme_mode(theme);
@@ -1527,7 +1537,7 @@ async fn run_instance<P>(
                             }
 
                             for (_id, window) in window_manager.iter_mut() {
-                                window.raw.request_redraw();
+                                window.redraw();
                             }
                         }
 
@@ -2023,7 +2033,7 @@ fn run_action<'a, P, C>(
             }
             window::Action::RedrawAll => {
                 for (_id, window) in window_manager.iter_mut() {
-                    window.raw.request_redraw();
+                    window.redraw();
                 }
             }
             window::Action::RelayoutAll => {
@@ -2035,7 +2045,7 @@ fn run_action<'a, P, C>(
                         );
                     }
 
-                    window.raw.request_redraw();
+                    window.redraw();
                 }
             }
         },
@@ -2120,7 +2130,7 @@ fn run_action<'a, P, C>(
                     let ui = ui.relayout(size, &mut window.renderer);
                     let _ = interfaces.insert(id, ui);
 
-                    window.raw.request_redraw();
+                    window.redraw();
                 }
             }
         },
@@ -2145,7 +2155,7 @@ fn run_action<'a, P, C>(
 
             // Redraw all windows
             for (_, window) in window_manager.iter_mut() {
-                window.raw.request_redraw();
+                window.redraw();
             }
         }
         Action::WindowWidget(id, operation) => {
@@ -2168,7 +2178,7 @@ fn run_action<'a, P, C>(
             }
 
             if let Some(window) = window_manager.get_mut(id) {
-                window.raw.request_redraw();
+                window.redraw();
             }
         }
         Action::Image(action) => match action {
@@ -2245,7 +2255,7 @@ fn run_action<'a, P, C>(
                     build_user_interface(program, cache, &mut window.renderer, size, id),
                 );
 
-                window.raw.request_redraw();
+                window.redraw();
             }
         }
         Action::Exit => {

@@ -314,6 +314,18 @@ where
         }
     }
 
+    fn invalidate_surface(&mut self, surface: &mut Self::Surface) {
+        match (self, surface) {
+            (Self::Primary(compositor), Surface::Primary(surface)) => {
+                compositor.invalidate_surface(surface);
+            }
+            (Self::Secondary(compositor), Surface::Secondary(surface)) => {
+                compositor.invalidate_surface(surface);
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn load_font(&mut self, font: Cow<'static, [u8]>) -> Result<(), font::Error> {
         delegate!(self, compositor, compositor.load_font(font))
     }

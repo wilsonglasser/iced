@@ -42,6 +42,13 @@ pub trait Compositor: Sized {
     /// [`Surface`]: Self::Surface
     fn configure_surface(&mut self, surface: &mut Self::Surface, width: u32, height: u32);
 
+    /// Tells the [`Compositor`] that the window may have lost what it was
+    /// showing, so the next frame must be presented in full, even if it is
+    /// identical to the last one.
+    ///
+    /// By default, it does nothing.
+    fn invalidate_surface(&mut self, _surface: &mut Self::Surface) {}
+
     /// Returns [`Information`] used by this [`Compositor`].
     fn information(&self) -> Information;
 

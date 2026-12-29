@@ -288,6 +288,14 @@ impl Batch {
         }
     }
 
+    /// Returns true if both batches paint exactly the same quads.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.order == other.order
+            && bytemuck::cast_slice::<_, u8>(&self.solids) == bytemuck::cast_slice(&other.solids)
+            && bytemuck::cast_slice::<_, u8>(&self.gradients)
+                == bytemuck::cast_slice(&other.gradients)
+    }
+
     pub fn clear(&mut self) {
         self.solids.clear();
         self.gradients.clear();

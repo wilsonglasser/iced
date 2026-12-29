@@ -36,6 +36,22 @@ impl Layer {
             && self.pending_text.is_empty()
     }
 
+    /// Returns true if both layers paint exactly the same.
+    ///
+    /// A [`Primitive`] draws whatever it wants, so a layer that holds any is
+    /// never the same as another.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && self.primitives.is_empty()
+            && other.primitives.is_empty()
+            && self.quads.is_same(&other.quads)
+            && self.triangles == other.triangles
+            && self.images == other.images
+            && self.text == other.text
+            && self.pending_meshes == other.pending_meshes
+            && self.pending_text == other.pending_text
+    }
+
     pub fn draw_quad(
         &mut self,
         quad: renderer::Quad,

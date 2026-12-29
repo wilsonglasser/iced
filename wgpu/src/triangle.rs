@@ -29,6 +29,38 @@ pub enum Item {
     },
 }
 
+impl PartialEq for Item {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Group {
+                    transformation: a,
+                    meshes: meshes_a,
+                },
+                Self::Group {
+                    transformation: b,
+                    meshes: meshes_b,
+                },
+            ) => a == b && meshes_a == meshes_b,
+            (
+                Self::Cached {
+                    transformation: a,
+                    cache: cache_a,
+                },
+                Self::Cached {
+                    transformation: b,
+                    cache: cache_b,
+                },
+            ) => {
+                a == b
+                    && (Arc::ptr_eq(cache_a.batch(), cache_b.batch())
+                        || cache_a.batch() == cache_b.batch())
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Upload {
     layer: Layer,

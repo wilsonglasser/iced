@@ -18,6 +18,7 @@ pub struct Cache {
     vector: crate::image::vector::Cache,
     #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
     worker: Worker,
+    version: usize,
 }
 
 impl Cache {
@@ -43,7 +44,17 @@ impl Cache {
             vector: crate::image::vector::Cache::default(),
             #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
             worker,
+            version: 0,
         }
+    }
+
+    /// Returns a number that changes every time an image finishes loading in
+    /// the background.
+    pub fn version(&mut self) -> usize {
+        #[cfg(feature = "image")]
+        self.receive();
+
+        self.version
     }
 
     #[cfg(feature = "image")]
@@ -284,6 +295,8 @@ impl Cache {
         #[cfg(not(target_arch = "wasm32"))]
         while let Ok(work) = self.worker.try_recv() {
             use crate::image::raster::Memory;
+
+            self.version += 1;
 
             match work {
                 worker::Work::Upload {
