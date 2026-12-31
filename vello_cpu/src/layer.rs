@@ -74,6 +74,42 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// The bounds of everything that shows in the [`Layer`] but its text,
+    /// which is always over the rest.
+    pub fn painted_areas(&self) -> impl Iterator<Item = Rectangle> {
+        let quads = self
+            .quads
+            .iter()
+            .filter(|(quad, background)| {
+                let is_transparent = matches!(background, Background::Color(color) if color.a <= 0.0)
+                    && (quad.border.width <= 0.0 || quad.border.color.a <= 0.0)
+                    && quad.shadow.color.a <= 0.0;
+
+                !is_transparent
+            })
+            .map(|(quad, _)| painted_bounds(quad));
+
+        #[cfg(feature = "geometry")]
+        let primitives = self.primitives.iter().flat_map(|group| {
+            let clip_bounds = group.clip_bounds().intersection(&self.bounds);
+
+            clip_bounds.into_iter().flat_map(move |clip_bounds| {
+                let origin = Vector::new(clip_bounds.x, clip_bounds.y);
+
+                group.as_slice().iter().filter_map(move |primitive| {
+                    (primitive.painted_bounds() + origin).intersection(&clip_bounds)
+                })
+            })
+        });
+
+        #[cfg(not(feature = "geometry"))]
+        let primitives = std::iter::empty();
+
+        quads
+            .chain(primitives)
+            .chain(self.images.iter().map(|image| image.bounds().expand(1.0)))
+    }
+
     pub fn draw_quad(
         &mut self,
         mut quad: Quad,

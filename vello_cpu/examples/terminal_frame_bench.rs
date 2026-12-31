@@ -22,8 +22,8 @@
 //! cargo run --release -p iced_vello_cpu --example terminal_frame_bench --features geometry
 //! ```
 //!
-//! The timed span is what a present costs: `Renderer::draw` (the scene
-//! encode), `flush` and the rasterization into the frame buffer.
+//! The timed span is what a present costs: `Renderer::draw_to_buffer`, from
+//! the encoding of the scene to the pixels of the frame buffer.
 
 use std::time::{Duration, Instant};
 
@@ -89,7 +89,6 @@ fn run_workload(workload: Workload) -> (f64, u64) {
     let run_width = WIDTH as f32 / RUNS_PER_ROW as f32;
 
     let mut total = Duration::ZERO;
-    let mut encode = Duration::ZERO;
 
     for frame_index in 0..(WARMUP + FRAMES) {
         renderer.reset(bounds);
@@ -157,8 +156,6 @@ fn run_workload(workload: Workload) -> (f64, u64) {
         renderer.draw_geometry(frame.into_geometry());
 
         let started = Instant::now();
-        context.reset();
-        // The compositor clips the scene to the damage (`draw_to_buffer`).
         let damage = if workload == Workload::OneLine {
             Rectangle::new(
                 Point::new(0.0, live_row as f32 * row_height),
@@ -167,37 +164,19 @@ fn run_workload(workload: Workload) -> (f64, u64) {
         } else {
             bounds
         };
-        {
-            use vello_cpu::kurbo::Shape as _;
-            let rect = vello_cpu::kurbo::Rect::new(
-                f64::from(damage.x),
-                f64::from(damage.y),
-                f64::from(damage.x + damage.width),
-                f64::from(damage.y + damage.height),
-            );
-            context.push_clip_path(&rect.to_path(0.1));
-        }
-        renderer.draw(&mut context, &viewport, Color::BLACK);
-        context.pop_clip();
-        let encoded = started.elapsed();
-        context.flush();
-        let pixmap = vello_cpu::PixmapMut::new(WIDTH as u16, HEIGHT as u16, &mut buffer)
-            .expect("Buffer size matches the frame");
-        context.render(pixmap, &mut resources);
+        renderer.draw_to_buffer(
+            &mut context,
+            &mut resources,
+            &viewport,
+            Color::BLACK,
+            &mut buffer,
+            damage,
+        );
         let elapsed = started.elapsed();
 
         if frame_index >= WARMUP {
             total += elapsed;
-            encode += encoded;
         }
-    }
-
-    if std::env::var_os("BENCH_SPLIT").is_some() {
-        eprintln!(
-            "  encode (Renderer::draw) {:.3} ms, raster (flush + render) {:.3} ms",
-            encode.as_secs_f64() * 1e3 / FRAMES as f64,
-            (total - encode).as_secs_f64() * 1e3 / FRAMES as f64
-        );
     }
 
     (total.as_secs_f64() * 1e3 / FRAMES as f64, fnv1a(&buffer))

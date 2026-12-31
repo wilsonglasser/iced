@@ -1,6 +1,7 @@
 use crate::core::alignment;
 use crate::core::text::{Alignment, Ellipsis, Shaping, Wrapping};
-use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Transformation, Vector};
+use crate::core::{Color, Font, Pixels, Point, Rectangle, Size, Transformation};
+use crate::glyph::Glyph;
 use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::cosmic_text;
 use crate::graphics::text::editor;
@@ -43,7 +44,7 @@ impl Pipeline {
         paragraph: &paragraph::Weak,
         position: Point,
         color: Color,
-        renderer: &mut vello_cpu::RenderContext,
+        glyphs: &mut Vec<Glyph>,
         transformation: Transformation,
         clip: Rectangle,
     ) {
@@ -59,7 +60,7 @@ impl Pipeline {
             paragraph.buffer(),
             position,
             color,
-            renderer,
+            glyphs,
             transformation,
             clip,
         );
@@ -70,7 +71,7 @@ impl Pipeline {
         editor: &editor::Weak,
         position: Point,
         color: Color,
-        renderer: &mut vello_cpu::RenderContext,
+        glyphs: &mut Vec<Glyph>,
         transformation: Transformation,
         clip: Rectangle,
     ) {
@@ -86,7 +87,7 @@ impl Pipeline {
             editor.buffer(),
             position,
             color,
-            renderer,
+            glyphs,
             transformation,
             clip,
         );
@@ -105,7 +106,7 @@ impl Pipeline {
         shaping: Shaping,
         wrapping: Wrapping,
         ellipsis: Ellipsis,
-        renderer: &mut vello_cpu::RenderContext,
+        glyphs: &mut Vec<Glyph>,
         transformation: Transformation,
         clip: Rectangle,
     ) {
@@ -150,7 +151,7 @@ impl Pipeline {
             &entry.buffer,
             Point::new(x, y),
             color,
-            renderer,
+            glyphs,
             transformation,
             clip,
         );
@@ -161,7 +162,7 @@ impl Pipeline {
         buffer: &cosmic_text::Buffer,
         position: Point,
         color: Color,
-        renderer: &mut vello_cpu::RenderContext,
+        glyphs: &mut Vec<Glyph>,
         transformation: Transformation,
         clip: Rectangle,
     ) {
@@ -173,7 +174,7 @@ impl Pipeline {
             buffer,
             position,
             color,
-            renderer,
+            glyphs,
             transformation,
             clip,
         );
@@ -191,7 +192,7 @@ fn draw(
     buffer: &cosmic_text::Buffer,
     position: Point,
     color: Color,
-    renderer: &mut vello_cpu::RenderContext,
+    glyphs: &mut Vec<Glyph>,
     transformation: Transformation,
     clip: Rectangle,
 ) {
@@ -229,25 +230,13 @@ fn draw(
                 let opacity =
                     color.a * glyph.color_opt.map(|c| c.a() as f32 / 255.0).unwrap_or(1.0);
 
-                renderer.set_paint(vello_cpu::peniko::Brush::Image(
-                    vello_cpu::peniko::ImageBrush {
-                        image: vello_cpu::ImageSource::Pixmap(pixmap.clone()),
-                        sampler: vello_cpu::peniko::ImageSampler::new()
-                            .with_alpha(opacity)
-                            .with_quality(vello_cpu::peniko::ImageQuality::Low),
-                    },
-                ));
-
-                renderer.set_transform(vello_cpu::kurbo::Affine::translate((
-                    f64::from(position.x),
-                    f64::from(position.y),
-                )));
-
-                renderer.fill_rect(&crate::into_rect(
-                    visible - Vector::new(position.x, position.y),
-                ));
-
-                renderer.reset_transform();
+                glyphs.push(Glyph {
+                    pixmap: pixmap.clone(),
+                    x: position.x as i32,
+                    y: position.y as i32,
+                    visible,
+                    opacity,
+                });
             }
         }
     }
