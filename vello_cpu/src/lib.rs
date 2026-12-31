@@ -4,6 +4,7 @@
 use iced_graphics as graphics;
 use iced_graphics::core;
 
+mod glyph;
 mod layer;
 mod text;
 
@@ -29,6 +30,8 @@ use crate::graphics::mesh;
 use crate::graphics::text::{Editor, Paragraph};
 use crate::graphics::{Shell, Text, Viewport};
 
+use glyph::Glyph;
+
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 
@@ -43,12 +46,15 @@ pub struct Renderer {
     #[cfg(feature = "svg")]
     vector: vector::Pipeline,
     scale: Option<renderer::Scale>,
+    /// The glyphs of the last scene that nothing is painted over, for
+    /// [`blend_glyphs`](Self::blend_glyphs).
+    glyphs: Vec<Glyph>,
     partial_frames: usize,
 }
 
 impl Renderer {
     /// How many partial frames in a row go without trimming the caches.
-    const TRIM_INTERVAL: usize = 120;
+    const TRIM_INTERVAL: usize = 20;
 
     pub fn new(settings: renderer::Settings) -> Self {
         Self {
@@ -60,6 +66,7 @@ impl Renderer {
             #[cfg(feature = "svg")]
             vector: vector::Pipeline::new(),
             scale: None,
+            glyphs: Vec::new(),
             partial_frames: 0,
         }
     }
@@ -76,9 +83,39 @@ impl Renderer {
         background_color: Color,
     ) {
         self.draw_damaged(renderer, viewport, background_color, &Damage::full());
+
+        for glyph in self.glyphs.drain(..) {
+            glyph.draw(renderer);
+        }
     }
 
-    /// Draws what may paint inside of the given [`Damage`].
+    /// Draws the given area of a frame, in logical pixels, into the buffer that
+    /// holds the last one, the way it is done to present it.
+    pub fn draw_to_buffer(
+        &mut self,
+        renderer: &mut vello_cpu::RenderContext,
+        resources: &mut vello_cpu::Resources,
+        viewport: &Viewport,
+        background_color: Color,
+        buffer: &mut [u8],
+        damage: Rectangle,
+    ) {
+        let damage: Vec<_> = physical_damage(vec![damage], viewport).collect();
+
+        draw_to_buffer(
+            self,
+            renderer,
+            resources,
+            viewport,
+            background_color,
+            buffer,
+            &damage,
+        );
+    }
+
+    /// Draws what may paint inside of the given [`Damage`], but for the glyphs
+    /// that are over everything else: those are left for
+    /// [`blend_glyphs`](Self::blend_glyphs), once the scene is rasterized.
     ///
     /// The caller is the one that clips the scene to it.
     fn draw_damaged(
@@ -106,18 +143,38 @@ impl Renderer {
 
         self.layers.merge();
 
-        for layer in self.layers.iter() {
-            // What the layer clip below covers, in physical pixels: an inner
-            // clip that holds all of it changes nothing and is not pushed.
-            let Some(layer_clip) = (layer.bounds * viewport.scale_factor()).intersection(&screen)
-            else {
-                continue;
-            };
+        self.glyphs.clear();
 
-            if !damage.reaches(layer_clip) {
-                continue;
-            }
+        let layers: Vec<_> = self
+            .layers
+            .iter()
+            .filter_map(|layer| {
+                // What the layer clip below covers, in physical pixels: an inner
+                // clip that holds all of it changes nothing and is not pushed.
+                let layer_clip = (layer.bounds * viewport.scale_factor()).intersection(&screen)?;
 
+                if !damage.reaches(layer_clip) {
+                    return None;
+                }
+
+                let start = self.glyphs.len();
+
+                layout_text(
+                    &mut self.text,
+                    layer,
+                    layer_clip,
+                    viewport,
+                    damage,
+                    &mut self.glyphs,
+                );
+
+                Some((layer, layer_clip, start..self.glyphs.len()))
+            })
+            .collect();
+
+        let is_covered = covered_glyphs(&self.glyphs, &layers, screen, viewport);
+
+        for (layer, layer_clip, glyphs) in layers {
             renderer.reset_transform();
             renderer.push_clip_path(&into_rect(layer_clip).to_path(ACCURACY));
             renderer.set_transform(scale);
@@ -291,146 +348,16 @@ impl Renderer {
             // whole pixels. A clip in place would cost a pass for each of them.
             renderer.pop_clip();
 
-            for item in &layer.text {
-                for text in item.as_slice() {
-                    if !damage.is_full()
-                        && let Some(bounds) = layer::ink_bounds(text)
-                        && !damage.reaches(bounds * item.transformation() * viewport.scale_factor())
-                    {
-                        continue;
-                    }
-
-                    match text {
-                        Text::Paragraph {
-                            paragraph,
-                            position,
-                            color,
-                            clip_bounds,
-                            transformation,
-                        } => {
-                            let transformation =
-                                Transformation::scale(viewport.scale_factor()) * *transformation;
-
-                            let Some(clip) =
-                                (*clip_bounds * transformation).intersection(&layer_clip)
-                            else {
-                                continue;
-                            };
-
-                            self.text.draw_paragraph(
-                                paragraph,
-                                *position,
-                                *color,
-                                renderer,
-                                transformation,
-                                clip,
-                            );
-                        }
-                        Text::Editor {
-                            editor,
-                            position,
-                            color,
-                            clip_bounds,
-                            transformation,
-                        } => {
-                            let transformation =
-                                Transformation::scale(viewport.scale_factor()) * *transformation;
-
-                            let Some(clip) =
-                                (*clip_bounds * transformation).intersection(&layer_clip)
-                            else {
-                                continue;
-                            };
-
-                            self.text.draw_editor(
-                                editor,
-                                *position,
-                                *color,
-                                renderer,
-                                transformation,
-                                clip,
-                            );
-                        }
-                        Text::Cached {
-                            content,
-                            bounds,
-                            color,
-                            size,
-                            line_height,
-                            font,
-                            align_x,
-                            align_y,
-                            shaping,
-                            wrapping,
-                            ellipsis,
-                            clip_bounds,
-                        } => {
-                            let transformation = Transformation::scale(viewport.scale_factor())
-                                * item.transformation();
-
-                            let Some(clip) =
-                                (*clip_bounds * transformation).intersection(&layer_clip)
-                            else {
-                                continue;
-                            };
-
-                            self.text.draw_cached(
-                                content,
-                                *bounds,
-                                *color,
-                                *size,
-                                *line_height,
-                                *font,
-                                *align_x,
-                                *align_y,
-                                *shaping,
-                                *wrapping,
-                                *ellipsis,
-                                renderer,
-                                transformation,
-                                clip,
-                            );
-                        }
-                        Text::Raw {
-                            raw,
-                            transformation,
-                        } => {
-                            let Some(buffer) = raw.buffer.upgrade() else {
-                                continue;
-                            };
-
-                            let transformation =
-                                Transformation::scale(viewport.scale_factor()) * *transformation;
-
-                            let (width, height) = buffer.size();
-
-                            let clip_bounds = Rectangle::new(
-                                raw.position,
-                                Size::new(
-                                    width.unwrap_or(layer.bounds.width),
-                                    height.unwrap_or(layer.bounds.height),
-                                ),
-                            );
-
-                            let Some(clip) =
-                                (clip_bounds * transformation).intersection(&layer_clip)
-                            else {
-                                continue;
-                            };
-
-                            self.text.draw_raw(
-                                &buffer,
-                                raw.position,
-                                raw.color,
-                                renderer,
-                                transformation,
-                                clip,
-                            );
-                        }
-                    }
+            for i in glyphs {
+                if is_covered[i] {
+                    self.glyphs[i].draw(renderer);
                 }
             }
         }
+
+        let mut is_covered = is_covered.into_iter();
+        self.glyphs
+            .retain(|_| !is_covered.next().unwrap_or_default());
 
         // What a partial frame skips is still on the screen, so it stays cached
         // for a while.
@@ -447,6 +374,206 @@ impl Renderer {
 
         #[cfg(feature = "svg")]
         self.vector.trim_cache();
+    }
+
+    /// Blends the glyphs that the last scene left out over its pixels.
+    fn blend_glyphs(&mut self, buffer: &mut [u8], viewport: &Viewport, damage: &Damage) {
+        let (buffer, _) = buffer.as_chunks_mut();
+        let areas = damage.areas(viewport);
+
+        for glyph in self.glyphs.drain(..) {
+            glyph.blend(buffer, viewport.physical_width() as usize, &areas);
+        }
+    }
+}
+
+/// Finds the glyphs that have to be drawn along with the rest of the scene,
+/// because something is painted over them.
+fn covered_glyphs(
+    glyphs: &[Glyph],
+    layers: &[(&layer::Layer, Rectangle, std::ops::Range<usize>)],
+    screen: Rectangle,
+    viewport: &Viewport,
+) -> Vec<bool> {
+    const MAX_COVERS: usize = 48;
+
+    let mut is_covered = vec![false; glyphs.len()];
+    let mut covers: Vec<Rectangle> = Vec::new();
+
+    // From the front to the back
+    for (layer, layer_clip, range) in layers.iter().rev() {
+        for i in range.clone().rev() {
+            let glyph = &glyphs[i];
+
+            // One that is cut in a pixel has an edge to be antialiased
+            let is_cut = glyph.is_cut_in_a_pixel();
+
+            is_covered[i] = is_cut || covers.iter().any(|cover| cover.intersects(&glyph.visible));
+
+            if is_covered[i] {
+                covers.push(glyph.visible.expand(if is_cut { 1.0 } else { 0.0 }));
+            }
+
+            if covers.len() > MAX_COVERS {
+                covers = graphics::damage::group(covers, screen).collect();
+            }
+        }
+
+        if range.start == 0 {
+            break;
+        }
+
+        covers.extend(layer.painted_areas().filter_map(|bounds| {
+            (bounds * viewport.scale_factor())
+                .expand(1.0)
+                .intersection(layer_clip)
+        }));
+
+        if covers.len() > MAX_COVERS {
+            covers = graphics::damage::group(covers, screen).collect();
+        }
+    }
+
+    is_covered
+}
+
+/// Lays out the text of a [`Layer`](layer::Layer) that may show in the given
+/// [`Damage`].
+fn layout_text(
+    pipeline: &mut text::Pipeline,
+    layer: &layer::Layer,
+    layer_clip: Rectangle,
+    viewport: &Viewport,
+    damage: &Damage,
+    glyphs: &mut Vec<Glyph>,
+) {
+    for item in &layer.text {
+        for text in item.as_slice() {
+            if !damage.is_full()
+                && let Some(bounds) = layer::ink_bounds(text)
+                && !damage.reaches(bounds * item.transformation() * viewport.scale_factor())
+            {
+                continue;
+            }
+
+            match text {
+                Text::Paragraph {
+                    paragraph,
+                    position,
+                    color,
+                    clip_bounds,
+                    transformation,
+                } => {
+                    let transformation =
+                        Transformation::scale(viewport.scale_factor()) * *transformation;
+
+                    let Some(clip) = (*clip_bounds * transformation).intersection(&layer_clip)
+                    else {
+                        continue;
+                    };
+
+                    pipeline.draw_paragraph(
+                        paragraph,
+                        *position,
+                        *color,
+                        glyphs,
+                        transformation,
+                        clip,
+                    );
+                }
+                Text::Editor {
+                    editor,
+                    position,
+                    color,
+                    clip_bounds,
+                    transformation,
+                } => {
+                    let transformation =
+                        Transformation::scale(viewport.scale_factor()) * *transformation;
+
+                    let Some(clip) = (*clip_bounds * transformation).intersection(&layer_clip)
+                    else {
+                        continue;
+                    };
+
+                    pipeline.draw_editor(editor, *position, *color, glyphs, transformation, clip);
+                }
+                Text::Cached {
+                    content,
+                    bounds,
+                    color,
+                    size,
+                    line_height,
+                    font,
+                    align_x,
+                    align_y,
+                    shaping,
+                    wrapping,
+                    ellipsis,
+                    clip_bounds,
+                } => {
+                    let transformation =
+                        Transformation::scale(viewport.scale_factor()) * item.transformation();
+
+                    let Some(clip) = (*clip_bounds * transformation).intersection(&layer_clip)
+                    else {
+                        continue;
+                    };
+
+                    pipeline.draw_cached(
+                        content,
+                        *bounds,
+                        *color,
+                        *size,
+                        *line_height,
+                        *font,
+                        *align_x,
+                        *align_y,
+                        *shaping,
+                        *wrapping,
+                        *ellipsis,
+                        glyphs,
+                        transformation,
+                        clip,
+                    );
+                }
+                Text::Raw {
+                    raw,
+                    transformation,
+                } => {
+                    let Some(buffer) = raw.buffer.upgrade() else {
+                        continue;
+                    };
+
+                    let transformation =
+                        Transformation::scale(viewport.scale_factor()) * *transformation;
+
+                    let (width, height) = buffer.size();
+
+                    let clip_bounds = Rectangle::new(
+                        raw.position,
+                        Size::new(
+                            width.unwrap_or(layer.bounds.width),
+                            height.unwrap_or(layer.bounds.height),
+                        ),
+                    );
+
+                    let Some(clip) = (clip_bounds * transformation).intersection(&layer_clip)
+                    else {
+                        continue;
+                    };
+
+                    pipeline.draw_raw(
+                        &buffer,
+                        raw.position,
+                        raw.color,
+                        glyphs,
+                        transformation,
+                        clip,
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -498,6 +625,27 @@ impl Damage {
             Some([region]) => Some(*region),
             _ => None,
         }
+    }
+
+    /// The regions in whole pixels, without the ones that they share.
+    fn areas(&self, viewport: &Viewport) -> Vec<glyph::Area> {
+        let screen = Rectangle::with_size(Size::new(
+            viewport.physical_width() as f32,
+            viewport.physical_height() as f32,
+        ));
+
+        glyph::Area::apart(
+            self.regions
+                .as_deref()
+                .unwrap_or(&[screen])
+                .iter()
+                .map(|region| glyph::Area {
+                    left: region.x as i32,
+                    top: region.y as i32,
+                    right: (region.x + region.width) as i32,
+                    bottom: (region.y + region.height) as i32,
+                }),
+        )
     }
 
     /// Returns whether something painted in the given bounds, in physical
@@ -1085,6 +1233,8 @@ fn draw_to_buffer(
             },
         );
     }
+
+    renderer.blend_glyphs(buffer, viewport, &damage);
 }
 
 /// The rows of pixels that hold the damage, in order and apart.
@@ -1138,7 +1288,7 @@ fn screenshot(renderer: &mut Renderer, viewport: &Viewport, background_color: Co
         viewport.physical_height() as u16,
     );
 
-    renderer.draw(&mut vello, viewport, background_color);
+    renderer.draw_damaged(&mut vello, viewport, background_color, &Damage::full());
     vello.flush();
 
     let mut screenshot =
@@ -1152,6 +1302,7 @@ fn screenshot(renderer: &mut Renderer, viewport: &Viewport, background_color: Co
     .expect("Screenshot buffer size matches viewport dimensions");
 
     vello.render(pixmap, &mut vello_cpu::Resources::new());
+    renderer.blend_glyphs(&mut screenshot, viewport, &Damage::full());
 
     for i in 0..screenshot.len() / 4 {
         screenshot.swap(i * 4, i * 4 + 2);
@@ -1585,6 +1736,7 @@ mod partial_frames {
     use crate::geometry::Geometry;
     use iced_graphics::cache::{self, Cached as _};
     use iced_graphics::core::renderer::{Quad, Renderer as _};
+    use iced_graphics::core::text::Renderer as _;
     use iced_graphics::core::{Font, Pixels, Shadow, Vector};
     use iced_graphics::geometry::frame::Backend as _;
     use iced_graphics::geometry::{self as canvas, Renderer as _};
@@ -1652,7 +1804,11 @@ mod partial_frames {
 
         fn draw(&self, renderer: &mut Renderer, is_cached: bool) {
             let bounds = Rectangle::with_size(Size::new(WIDTH, HEIGHT));
-            let colors = [Color::WHITE, Color::from_rgb(0.9, 0.3, 0.2), Color::BLACK];
+            let colors = [
+                Color::WHITE,
+                Color::from_rgb(0.9, 0.3, 0.2),
+                Color::from_rgba(0.6, 0.8, 1.0, 0.45),
+            ];
 
             renderer.reset(bounds);
             renderer.start_layer(bounds);
@@ -1706,6 +1862,24 @@ mod partial_frames {
                         ..Quad::default()
                     },
                     Background::Color(Color::from_rgb(0.2, 0.2, 0.3)),
+                );
+                renderer.fill_text(
+                    core::Text {
+                        content: String::from("Close the tab?"),
+                        bounds: Size::new(100.0, 40.0),
+                        size: Pixels(13.0),
+                        line_height: core::text::LineHeight::default(),
+                        font: Font::DEFAULT,
+                        align_x: core::text::Alignment::default(),
+                        align_y: core::alignment::Vertical::Top,
+                        shaping: core::text::Shaping::default(),
+                        wrapping: core::text::Wrapping::default(),
+                        ellipsis: core::text::Ellipsis::default(),
+                        hint_factor: None,
+                    },
+                    Point::new(x + 10.0, 66.0),
+                    Color::WHITE,
+                    bounds,
                 );
                 renderer.end_layer();
             }
@@ -1802,6 +1976,54 @@ mod partial_frames {
         }
 
         assert!(partial > 200, "only {partial} partial frames");
+    }
+
+    /// The glyphs that are blended over the frame against the same ones drawn
+    /// by the rasterizer: not a bit may change.
+    #[test]
+    fn blended_glyphs_match_rasterized_ones() {
+        let background = Color::from_rgb(0.07, 0.08, 0.1);
+        let mut random = Random(11);
+        let mut renderer = Renderer::new(renderer::Settings::default());
+        let mut screen = Screen {
+            rows: vec![vec![("cargo test", 0), ("jj ff", 1)]; ROWS],
+            cells: vec![(3, 4), (4, 4)],
+            card: None,
+        };
+
+        for i in 0..40 {
+            for _ in 0..4 {
+                screen.change(&mut random);
+            }
+
+            let viewport = Viewport::with_physical_size(
+                Size::new(WIDTH as u32, HEIGHT as u32),
+                renderer::Scale {
+                    window: 1.0,
+                    application: [1.0, 1.1, 1.25, 1.5][i % 4],
+                },
+            );
+
+            screen.draw(&mut renderer, i % 3 == 0);
+
+            let blended = screenshot(&mut renderer, &viewport, background);
+
+            let mut vello = vello_cpu::RenderContext::new(WIDTH as u16, HEIGHT as u16);
+            let mut rasterized = vello_cpu::Pixmap::new(WIDTH as u16, HEIGHT as u16);
+
+            renderer.draw(&mut vello, &viewport, background);
+            vello.flush();
+            vello.render(rasterized.as_mut(), &mut vello_cpu::Resources::new());
+
+            let different = rasterized
+                .data()
+                .iter()
+                .zip(blended.as_chunks::<4>().0)
+                .filter(|(pixel, blended)| [pixel.b, pixel.g, pixel.r, pixel.a] != **blended)
+                .count();
+
+            assert_eq!(different, 0, "pixels in frame {i}");
+        }
     }
 
     #[test]
